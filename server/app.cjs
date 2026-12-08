@@ -68,29 +68,48 @@ function parseCookies(req) {
     return out;
 }
 
+
 function setCookie(res, token, req, maxAge) {
+    const isProduction = process.env.NODE_ENV === "production";
+
     const pieces = [
         SESSION_COOKIE + "=" + encodeURIComponent(token),
         "Path=/",
         "HttpOnly",
-        "SameSite=Lax"
+        `SameSite=${isProduction ? "None" : "Lax"}`
     ];
-    if (Number.isFinite(maxAge)) pieces.push("Max-Age=" + String(maxAge));
-    if (req.socket.encrypted || process.env.NODE_ENV === "production") pieces.push("Secure");
+
+    if (Number.isFinite(maxAge)) {
+        pieces.push("Max-Age=" + String(maxAge));
+    }
+
+    if (req.socket.encrypted || isProduction) {
+        pieces.push("Secure");
+    }
+
     res.setHeader("Set-Cookie", pieces.join("; "));
 }
 
+
+
 function clearCookie(res, req) {
+    const isProduction = process.env.NODE_ENV === "production";
+
     const pieces = [
         SESSION_COOKIE + "=",
         "Path=/",
         "HttpOnly",
-        "SameSite=Lax",
+        `SameSite=${isProduction ? "None" : "Lax"}`,
         "Max-Age=0"
     ];
-    if (req.socket.encrypted || process.env.NODE_ENV === "production") pieces.push("Secure");
+
+    if (req.socket.encrypted || isProduction) {
+        pieces.push("Secure");
+    }
+
     res.setHeader("Set-Cookie", pieces.join("; "));
 }
+
 
 function tokenHash(token) {
     return crypto.createHash("sha256").update(token).digest("hex");
