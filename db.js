@@ -4,9 +4,11 @@
 
 const CURRENT_USER_KEY = "ff_current_user";
 const SETTINGS_KEY = "ff_settings";
+
 const API_ROOT = location.port === "5500"
     ? `${location.protocol}//${location.hostname}:5501/api`
-    : "/api";
+    : "https://formfit-mp8d.onrender.com/api";
+
 
 export class ApiError extends Error {
     constructor(message, status = 0, code = "NETWORK_ERROR") {
