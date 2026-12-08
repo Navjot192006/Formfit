@@ -161,25 +161,53 @@ async function requireTeacher(req, db) {
     return user;
 }
 
+
 function validatedOrigin(req) {
     const origin = req.headers.origin;
     if (!origin) return null;
+
     let parsed;
+
     try {
         parsed = new URL(origin);
     } catch {
         fail(403, "ORIGIN_DENIED", "This request origin is not allowed.");
     }
+
     const protocol = req.socket.encrypted ? "https:" : "http:";
-    const sameOrigin = parsed.host.toLowerCase() === String(req.headers.host || "").toLowerCase()
+
+    const sameOrigin =
+        parsed.host.toLowerCase() ===
+            String(req.headers.host || "").toLowerCase()
         && parsed.protocol === protocol;
-    const allowedLiveServer = process.env.NODE_ENV !== "production"
-        && LIVE_SERVER_ORIGINS.has(parsed.origin);
-    if (!sameOrigin && !allowedLiveServer) {
+
+    // Allow configured production frontend origins.
+    const productionOrigins = (
+        process.env.FRONTEND_ORIGIN || ""
+    )
+        .split(",")
+        .map(value => value.trim())
+        .filter(Boolean);
+
+    // Keep existing local development origins.
+    const allowedLiveServer =
+        process.env.NODE_ENV !== "production" &&
+        LIVE_SERVER_ORIGINS.has(parsed.origin);
+
+    const allowedProductionOrigin =
+        productionOrigins.includes(parsed.origin);
+
+    if (
+        !sameOrigin &&
+        !allowedLiveServer &&
+        !allowedProductionOrigin
+    ) {
         fail(403, "ORIGIN_DENIED", "This request origin is not allowed.");
     }
+
     return parsed.origin;
 }
+
 
 function applyApiCors(req, res) {
     const origin = validatedOrigin(req);
@@ -1164,7 +1192,7 @@ function startServer(options = {}) {
     const app = createApp(options);
     const server = http.createServer(app.handler);
     const port = Number(options.port ?? process.env.PORT ?? 5501);
-    const host = options.host || process.env.HOST || "127.0.0.1";
+    const host = options.host || process.env.HOST || (process.env.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1");
     Promise.resolve(app.store.ready).then(() => server.listen(port, host)).catch((error) => {
         server.emit("error", error);
     });
