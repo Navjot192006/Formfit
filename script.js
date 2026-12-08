@@ -28,7 +28,8 @@ import {
 } from "./core/initializePoseLandmarker.js";
 
 import {
-    processVideo
+    startVideoProcessingLoop,
+    stopVideoProcessingLoop
 } from "./core/processVideo.js";
 
 import {
@@ -69,6 +70,11 @@ import {
     analyzeBicepCurlRep
 } from "./analysis/analyzeBicepCurlRep.js";
 
+import { EXERCISES, EXERCISE_NAMES } from "./constants.js";
+import { getExerciseWorkoutMeasurements } from "./exercise-metrics.js";
+import { EXPANDED_EXERCISES, analyzeExpandedExercise } from "./detection/exercises/index.js";
+import { buildLabeledPoseSample, classifyExerciseSequence } from "./detection/classifyExercise.js";
+
 
 // ============================================================
 // SHARED STATE
@@ -98,6 +104,10 @@ import {
     setCompleteReps,
     setAnalyzedReps,
 
+    getPoseLandmarkerReady,
+    setLiveWorkoutStartedAt,
+    setLastLiveTimestamp,
+
     resetAnalysisState
 } from "./state.js";
 
@@ -123,6 +133,91 @@ const canvas =
 
 const uploadArea =
     document.getElementById("uploadArea");
+
+const modeButtons =
+    document.querySelectorAll("[data-input-mode-button]");
+
+const startCameraButton =
+    document.getElementById("startCameraBtn");
+
+const startWorkoutButton =
+    document.getElementById("startWorkoutBtn");
+
+const stopWorkoutButton =
+    document.getElementById("stopWorkoutBtn");
+
+const stopCameraButton =
+    document.getElementById("stopCameraBtn");
+
+const cameraFacingSelect =
+    document.getElementById("cameraFacingSelect");
+
+const liveCameraError =
+    document.getElementById("liveCameraError");
+
+const cameraDiagnosticElements = {
+    origin: document.getElementById("cameraDiagOrigin"),
+    secure: document.getElementById("cameraDiagSecure"),
+    api: document.getElementById("cameraDiagApi"),
+    policy: document.getElementById("cameraDiagPolicy"),
+    permission: document.getElementById("cameraDiagPermission"),
+    count: document.getElementById("cameraDiagCount"),
+    selected: document.getElementById("cameraDiagSelected"),
+    stream: document.getElementById("cameraDiagStream"),
+    playback: document.getElementById("cameraDiagPlayback"),
+    dimensions: document.getElementById("cameraDiagDimensions"),
+    model: document.getElementById("cameraDiagModel"),
+    tracking: document.getElementById("cameraDiagTracking"),
+    error: document.getElementById("cameraDiagError")
+};
+
+const liveRepCountElement =
+    document.getElementById("liveRepCount");
+const liveRepLabelElement = document.getElementById("liveRepLabel");
+const liveBestHoldMetric = document.getElementById("liveBestHoldMetric");
+const liveBestHoldElement = document.getElementById("liveBestHold");
+
+const liveJointAngleElement =
+    document.getElementById("liveJointAngle");
+
+const liveAngleLabelElement =
+    document.getElementById("liveAngleLabel");
+
+const liveWorkoutTimerElement =
+    document.getElementById("liveWorkoutTimer");
+
+const liveTrackingStatusElement =
+    document.getElementById("liveTrackingStatus");
+
+const liveCoachingCueElement =
+    document.getElementById("liveCoachingCue");
+
+const liveExerciseNameElement =
+    document.getElementById("liveExerciseName");
+
+let liveCameraStream = null;
+let cameraRequestId = 0;
+let cameraStarting = false;
+let cameraStartupStatus = "Not started";
+let cameraPermissionState = "Checking";
+let cameraPermissionRevision = 0;
+let cameraDeviceCount = "Not checked";
+let cameraLastError = null;
+let liveWorkoutActive = false;
+let liveWorkoutStartedAt = null;
+let lastLiveWorkoutDuration = null;
+let lastLiveDetectionFrame = 0;
+let lastLiveRepCount = 0;
+let lastPlankSummary = null;
+let lastExpandedSummary = null;
+let lastAnalysisDurationSeconds = null;
+let automaticDetectionEnabled = true;
+let manualExerciseExplicitlySelected = false;
+let lastClassificationResult = null;
+let lastClassificationMetadata = null;
+let awaitingExerciseConfirmation = false;
+let liveTimerInterval = null;
+let liveDetectionInterval = null;
 
 const analysisStatusElement =
     document.getElementById("analysisStatus");
@@ -190,7 +285,17 @@ const WORKSPACE_COPY = {
 
 function applyWorkspaceCopy(state) {
 
-    const copy = WORKSPACE_COPY[state] ?? WORKSPACE_COPY.idle;
+    const isCameraIdle =
+        state === "idle" && analyzerWorkspace?.dataset.inputMode === "camera";
+
+    const copy = isCameraIdle
+        ? {
+            step: "02",
+            label: "Live camera",
+            title: "Move with <em>confidence.</em>",
+            sub: "Use your camera for a private, real-time movement check."
+        }
+        : WORKSPACE_COPY[state] ?? WORKSPACE_COPY.idle;
 
     const step = document.getElementById("wsStep");
     const label = document.getElementById("wsEyebrow");
@@ -231,11 +336,18 @@ function syncWorkspaceState(status) {
     const current = analyzerWorkspace.dataset.state;
     const next = workspaceStateByStatus[status] ?? "idle";
 
+    if (next === "error" && analyzerWorkspace.dataset.inputMode === "camera") {
+        if (liveCameraError?.hidden) {
+            showLiveCameraError("No reliable body pose was detected. Check your lighting and keep the required body joints in frame.");
+        }
+        return;
+    }
+
     // Late AI initialization must not pull the user back to the upload view.
     if (next === "idle" && current !== "idle") return;
 
     // An error before any video exists should not hide the upload view.
-    if (next === "error" && !video.getAttribute("src")) return;
+    if (next === "error" && !video.getAttribute("src") && analyzerWorkspace?.dataset.inputMode !== "camera") return;
 
     // Replaying a finished video fires "processing" again: keep the results.
     // A new upload sets the state itself.
@@ -302,6 +414,11 @@ window.addEventListener(
 
 const exerciseCards =
     document.querySelectorAll(".exercise-card");
+const exerciseGrid = document.getElementById("exerciseGrid");
+const manualExerciseHeading = document.getElementById("manualExerciseHeading");
+const startAiAnalysisButton = document.getElementById("startAiAnalysisBtn");
+const chooseManualExerciseButton = document.getElementById("chooseManualExerciseBtn");
+const useAutomaticDetectionButton = document.getElementById("useAutomaticDetectionBtn");
 
 const selectedExerciseLabel =
     document.getElementById("selectedExerciseLabel");
@@ -321,15 +438,6 @@ const rangeOfMotionElement =
 const tempoElement =
     document.getElementById("tempo");
 
-const elbowStabilityElement =
-    document.getElementById("elbowStability");
-
-const torsoStabilityElement =
-    document.getElementById("torsoStability");
-
-const confidenceElement =
-    document.getElementById("analysisConfidence");
-
 const analysisFeedbackText =
     document.getElementById("analysisFeedbackText");
 
@@ -338,6 +446,52 @@ const analysisFeedbackText =
 // ============================================================
 
 let latestAnalyzedReps = [];
+
+const SCORED_EXERCISE_METRICS = {
+    squat: [
+        { label: "Depth", key: "depthScore" },
+        { label: "Hip position", key: "hipScore" },
+        { label: "Torso control", key: "torsoScore" },
+        { label: "Bottom stability", key: "bottomStabilityScore" }
+    ],
+    "bicep-curl": [
+        { label: "Elbow stability", key: "elbowStability.score" },
+        { label: "Torso control", key: "torso.score" },
+        { label: "Range of motion", key: "totalRom.score" },
+        { label: "Tempo", key: "tempo.score" }
+    ]
+};
+
+function setExerciseResultPresentation(exercise) {
+    const scoreScale = document.getElementById("formScoreScale");
+    if (scoreScale) scoreScale.hidden = exercise === "deadlift";
+}
+
+function updateExerciseScoreStats(reps) {
+    const scoreStats = document.getElementById("exerciseScoreStats");
+    if (!scoreStats) return;
+
+    const definitions = SCORED_EXERCISE_METRICS[getSelectedExercise()];
+    if (!definitions || !reps.length) {
+        scoreStats.replaceChildren();
+        scoreStats.hidden = true;
+        return;
+    }
+
+    scoreStats.innerHTML = definitions.map(({ label, key }) => {
+        const average = averageOf(reps, key);
+        const valueText = average === null ? "Not measured" : `${Math.round(average)}%`;
+        const meterValue = average === null ? 0 : Math.max(0, Math.min(100, average));
+        const tier = average === null ? "mid" : tierOf(average);
+        return `<article class="rs-stat rs-score-stat" data-tier="${tier}">
+            <div class="rs-stat-top"><span class="rs-score-mark" aria-hidden="true"></span><span class="ws-label">${label}</span></div>
+            <strong class="${average === null ? "is-unavailable" : ""}">${valueText}</strong>
+            <div class="rs-score-track" aria-hidden="true"><i style="width:${meterValue.toFixed(1)}%"></i></div>
+            <small>Average across ${reps.length} ${reps.length === 1 ? "rep" : "reps"}</small>
+        </article>`;
+    }).join("");
+    scoreStats.hidden = false;
+}
 
 function averageOf(reps, ...keys) {
 
@@ -363,8 +517,10 @@ function averageOf(reps, ...keys) {
 function updateAnalyzerMetrics(analyzedReps) {
 
     latestAnalyzedReps = Array.isArray(analyzedReps) ? analyzedReps : [];
-
     const reps = latestAnalyzedReps;
+    const exercise = getSelectedExercise();
+    setExerciseResultPresentation(exercise);
+    updateExerciseScoreStats(reps);
 
     if (analysisFeedbackText) {
         analysisFeedbackText.innerHTML = "";
@@ -384,9 +540,10 @@ function updateAnalyzerMetrics(analyzedReps) {
             curlErrorElement.textContent =
                 "This can happen when the angle, framing or lighting isn't ideal, or if something went wrong during analysis. Try again with:";
         }
-        setText(elbowStabilityElement, "Unavailable");
-        setText(torsoStabilityElement, "Unavailable");
-        setText(confidenceElement, "Unavailable");
+        if (exercise === "deadlift") {
+            setText(scoreVerdictElement, "Not scored");
+            setText(scoreSummaryElement, "No calibrated Deadlift form score is available.");
+        }
         return;
     }
 
@@ -398,17 +555,21 @@ function updateAnalyzerMetrics(analyzedReps) {
     setText(formScoreElement, score !== null ? score.toFixed(1) : "—");
     setText(rangeOfMotionElement, rom !== null ? `${rom.toFixed(1)}°` : "—");
     setText(tempoElement, tempo !== null ? `${tempo.toFixed(1)}s` : "—");
-    const elbowScore = averageOf(reps, "elbowStability.score");
-    const torsoScore = averageOf(reps, "torso.score");
-    const confidence = averageOf(reps, "confidence");
-    setText(elbowStabilityElement, elbowScore !== null ? `${elbowScore.toFixed(0)}%` : "Unavailable");
-    setText(torsoStabilityElement, torsoScore !== null ? `${torsoScore.toFixed(0)}%` : "Unavailable");
-    setText(confidenceElement, confidence !== null ? `${confidence.toFixed(0)}%` : "Unavailable");
-    const curlReport = getSelectedExercise() === "bicep-curl";
+    if (exercise === "deadlift") {
+        setText(scoreVerdictElement, "Not scored");
+        setText(scoreSummaryElement, "No calibrated Deadlift form score is available. Landmark visibility is not form accuracy.");
+    }
+    const curlReport = exercise === "bicep-curl";
     const romLabel = document.getElementById("rangeOfMotionLabel");
     const tempoLabel = document.getElementById("tempoLabel");
-    if (romLabel) romLabel.textContent = curlReport ? "Elbow ROM" : "Range of motion";
-    if (tempoLabel) tempoLabel.textContent = curlReport ? "Rep duration" : "Tempo";
+    const exerciseLabels = {
+        "push-up": ["Elbow angle range", "Average rep duration"],
+        lunge: ["Front-knee angle range", "Average rep duration"],
+        deadlift: ["Hip-angle range", "Average rep duration"],
+        "shoulder-press": ["Elbow angle range", "Average rep duration"]
+    }[exercise];
+    if (romLabel) romLabel.textContent = exerciseLabels?.[0] || (curlReport ? "Elbow ROM" : "Range of motion");
+    if (tempoLabel) tempoLabel.textContent = exerciseLabels?.[1] || (curlReport ? "Rep duration" : "Tempo");
 
     const feedback = [...new Set(
         reps
@@ -430,19 +591,13 @@ function updateAnalyzerMetrics(analyzedReps) {
 
     feedback.forEach((text) => {
 
-        const normalized = text.toLowerCase();
-
-        const isPositive =
-            normalized.startsWith("good ") ||
-            normalized.startsWith("great ") ||
-            normalized.startsWith("excellent ") ||
-            normalized.includes("good squat mechanics");
+        const isPositive = isPositiveFeedback(text);
+        const isCorrection = isCorrectionFeedback(text);
 
         const item = document.createElement("div");
 
-        item.className = isPositive
-            ? "analysis-feedback-item is-positive"
-            : "analysis-feedback-item is-correction";
+        item.className = isPositive ? "analysis-feedback-item is-positive"
+            : isCorrection ? "analysis-feedback-item is-correction" : "analysis-feedback-item is-observation";
 
         item.textContent = text;
 
@@ -455,6 +610,84 @@ function updateAnalyzerMetrics(analyzedReps) {
 // EXERCISE SELECTION
 // ============================================================
 
+function renderExerciseReadiness(config) {
+    const panel = document.getElementById("exerciseReadiness");
+    if (!panel || !config) return;
+    panel.hidden = automaticDetectionEnabled;
+    panel.replaceChildren();
+
+    const heading = document.createElement("strong");
+    heading.textContent = config.readiness === "beta"
+        ? `${config.name} · BETA — real-video validation needed`
+        : `${config.name} · existing analyzer`;
+    panel.appendChild(heading);
+
+    const checklist = document.createElement("ul");
+    const items = config.readiness === "beta"
+        ? [
+            ["Exercise selection routes to its dedicated detector", true],
+            ["Synthetic landmark tests cover complete and incomplete movement", true],
+            ["Workout API and saved report fields are connected", true],
+            ["Representative upload and live-camera clips compared with labels", false]
+        ]
+        : [
+            ["Dedicated exercise analysis remains available", true],
+            ["Real-video validation status is not assessed by this new-exercise checklist", false]
+        ];
+    for (const [label, complete] of items) {
+        const item = document.createElement("li");
+        item.className = complete ? "is-complete" : "is-pending";
+        item.textContent = `${complete ? "✓" : "○"} ${label}`;
+        checklist.appendChild(item);
+    }
+    panel.appendChild(checklist);
+}
+
+function setExerciseMode(mode) {
+    automaticDetectionEnabled = mode === "automatic";
+    if (analyzerWorkspace) analyzerWorkspace.dataset.exerciseMode = automaticDetectionEnabled ? "automatic" : "manual";
+    if (exerciseGrid) exerciseGrid.hidden = automaticDetectionEnabled;
+    if (manualExerciseHeading) manualExerciseHeading.hidden = automaticDetectionEnabled;
+    if (startAiAnalysisButton) startAiAnalysisButton.closest(".automatic-analysis-start").hidden = !automaticDetectionEnabled;
+    if (selectedExerciseLabel) {
+        selectedExerciseLabel.textContent = automaticDetectionEnabled
+            ? "AI detection selected"
+            : `${EXERCISE_NAMES[getSelectedExercise()] || "Exercise"} selected`;
+    }
+    const config = EXERCISES.find((item) => item.id === getSelectedExercise());
+    if (config) renderExerciseReadiness(config);
+    if (automaticDetectionEnabled && liveExerciseNameElement) liveExerciseNameElement.textContent = "Auto-detect";
+    else if (liveExerciseNameElement) liveExerciseNameElement.textContent = EXERCISE_NAMES[getSelectedExercise()] || "Workout";
+    if (currentExerciseLabel) currentExerciseLabel.textContent = automaticDetectionEnabled
+        ? "Auto-detect" : (EXERCISE_NAMES[getSelectedExercise()] || "Workout");
+}
+
+function updateExerciseSelectionUI(exercise) {
+    exerciseCards.forEach((card) => {
+        const selected = card.dataset.exercise === exercise;
+        card.classList.toggle("is-selected", selected);
+        card.setAttribute("aria-pressed", String(selected));
+    });
+    const exerciseName = EXERCISE_NAMES[exercise] || "Workout";
+    if (selectedExerciseLabel) selectedExerciseLabel.textContent = `${exerciseName} selected`;
+    setText(liveExerciseNameElement, exerciseName);
+    const selectedConfig = EXERCISES.find((item) => item.id === exercise);
+    renderExerciseReadiness(selectedConfig);
+    const workspaceSubtitle = document.getElementById("wsSub");
+    if (workspaceSubtitle && selectedConfig) {
+        workspaceSubtitle.textContent = `${selectedConfig.cameraGuide} Upload a video or use Live Camera; cues are 2D estimates.`;
+    }
+    setText(liveAngleLabelElement, ({
+        squat: "Knee angle", "bicep-curl": "Elbow angle", "push-up": "Elbow angle",
+        lunge: "Knee angle", deadlift: "Hip angle", "shoulder-press": "Elbow angle", plank: "Body alignment"
+    })[exercise] || "Movement");
+    if (liveRepLabelElement) liveRepLabelElement.textContent = exercise === "plank" ? "Valid hold" : "Repetitions";
+    if (liveBestHoldMetric) liveBestHoldMetric.hidden = exercise !== "plank";
+    if (currentExerciseLabel) currentExerciseLabel.textContent = exerciseName;
+    setExerciseResultPresentation(exercise);
+    updateExerciseScoreStats([]);
+}
+
 exerciseCards.forEach((card) => {
     card.addEventListener("click", () => {
         const exercise = card.dataset.exercise;
@@ -463,7 +696,16 @@ exerciseCards.forEach((card) => {
             return;
         }
 
+        if (liveWorkoutActive && exercise !== getSelectedExercise()) {
+            if (liveCoachingCueElement) {
+                liveCoachingCueElement.textContent = "Stop this workout before changing exercises.";
+            }
+            return;
+        }
+
         const exerciseChanged = exercise !== getSelectedExercise();
+        setExerciseMode("manual");
+        manualExerciseExplicitlySelected = true;
         setSelectedExercise(exercise);
 
         if (exerciseChanged && video.getAttribute("src")) {
@@ -478,28 +720,7 @@ exerciseCards.forEach((card) => {
             updateAnalysisStatus("idle");
         }
 
-        exerciseCards.forEach((item) => {
-            item.classList.remove("is-selected");
-            item.setAttribute("aria-pressed", "false");
-        });
-
-        card.classList.add("is-selected");
-        card.setAttribute("aria-pressed", "true");
-
-        const exerciseName =
-            exercise === "bicep-curl"
-                ? "Bicep Curl"
-                : "Squat";
-
-        if (selectedExerciseLabel) {
-            selectedExerciseLabel.textContent =
-                `${exerciseName} selected`;
-        }
-
-        if (currentExerciseLabel) {
-            currentExerciseLabel.textContent =
-                exerciseName;
-        }
+        updateExerciseSelectionUI(exercise);
 
         console.log(
             "Exercise selected:",
@@ -507,6 +728,25 @@ exerciseCards.forEach((card) => {
         );
     });
 });
+
+startAiAnalysisButton?.addEventListener("click", () => {
+    setInputMode("upload");
+    setExerciseMode("automatic");
+    videoInput.click();
+});
+
+chooseManualExerciseButton?.addEventListener("click", () => {
+    manualExerciseExplicitlySelected = false;
+    setExerciseMode("manual");
+    if (selectedExerciseLabel) selectedExerciseLabel.textContent = "Choose an exercise";
+    exerciseGrid?.scrollIntoView({ behavior: "smooth", block: "start" });
+});
+
+useAutomaticDetectionButton?.addEventListener("click", () => {
+    setExerciseMode("automatic");
+});
+
+setExerciseMode("automatic");
 
 const revealItems = document.querySelectorAll(".exercise-card, .coming-soon-card");
 
@@ -677,6 +917,22 @@ videoInput.addEventListener(
             return;
         }
 
+        const fileExtension = file.name.split(".").pop()?.toLowerCase();
+        const supportedVideo = file.type.startsWith("video/") || ["mp4", "webm", "mov", "m4v"].includes(fileExtension);
+        if (!supportedVideo || file.size <= 0 || file.size > 500 * 1024 * 1024) {
+            videoInput.value = "";
+            showDropError(!supportedVideo
+                ? "Choose a supported video file (MP4, WebM, MOV, or M4V)."
+                : file.size <= 0 ? "That video file is empty." : "This video is over the 500 MB browser-analysis limit.");
+            return;
+        }
+
+        if (!automaticDetectionEnabled && !manualExerciseExplicitlySelected) {
+            videoInput.value = "";
+            showDropError("Choose an exercise manually first, or switch back to automatic detection.");
+            return;
+        }
+
 
         console.log(
             "================================"
@@ -693,7 +949,7 @@ videoInput.addEventListener(
 
         console.log(
             "Exercise:",
-            getSelectedExercise()
+            automaticDetectionEnabled ? "automatic detection" : getSelectedExercise()
         );
 
 
@@ -786,6 +1042,12 @@ videoInput.addEventListener(
 
         video.onloadedmetadata =
             async () => {
+
+                if (!Number.isFinite(video.duration) || video.duration <= 0 || video.videoWidth < 64 || video.videoHeight < 64) {
+                    clearVideo();
+                    showDropError("This video could not be decoded or has no usable picture frames. Try a standard MP4 or WebM video.");
+                    return;
+                }
 
                 console.log(
                     "================================"
@@ -1007,6 +1269,12 @@ video.addEventListener(
     "play",
     () => {
 
+        if (analyzerWorkspace?.dataset.inputMode === "camera") {
+            // Camera preview is allowed before the user explicitly starts a workout.
+            // The live analysis loop starts only from the Start Workout button.
+            return;
+        }
+
         if (video.ended) {
             return;
         }
@@ -1034,9 +1302,7 @@ video.addEventListener(
         );
 
 
-        requestAnimationFrame(
-            processVideo
-        );
+        startVideoProcessingLoop();
 
     }
 );
@@ -1072,9 +1338,292 @@ video.addEventListener(
 // VIDEO ENDED
 // ============================================================
 
-video.addEventListener(
-    "ended",
-    () => {
+function renderExpandedSummary(exercise, details) {
+    const element = document.getElementById("exerciseSummary");
+    if (!element) return;
+    const measurements = getExerciseWorkoutMeasurements(exercise, details);
+    element.hidden = !measurements.length;
+    if (!measurements.length) { element.innerHTML = ""; return; }
+    const name = EXERCISE_NAMES[exercise] || "Exercise";
+    element.innerHTML = `<span class="ws-label">SESSION MEASUREMENTS</span><h4>${esc(name)} summary</h4>
+        <ul class="exercise-summary-grid">${measurements.map(({ label, display }) =>
+        `<li><span>${esc(label)}</span><strong>${esc(display)}</strong></li>`
+    ).join("")}</ul>
+        <small>Measurements come from visible 2D pose landmarks. No calibrated form score is generated.</small>`;
+}
+
+function finishExpandedExerciseAnalysis(exercise, frames) {
+    const name = EXERCISE_NAMES[exercise] || "Exercise";
+    lastAnalysisDurationSeconds = analyzerWorkspace?.dataset.inputMode === "camera"
+        ? lastLiveWorkoutDuration
+        : (Number.isFinite(video.duration) ? video.duration : (frames.at(-1)?.time ?? null));
+    const sessionDuration = Number.isFinite(lastAnalysisDurationSeconds) ? lastAnalysisDurationSeconds : 0;
+    const result = analyzeExpandedExercise(exercise, frames, { sessionDuration, finalized: true });
+    lastExpandedSummary = result.summary;
+    latestRawReps = result.reps;
+    setCompleteReps(result.reps);
+
+    if (result.mode === "hold") {
+        lastPlankSummary = result.summary;
+        latestRawReps = [];
+        setCompleteReps([]);
+        setAnalyzedReps([]);
+        latestAnalyzedReps = [];
+        setExerciseResultPresentation(exercise);
+        updateExerciseScoreStats([]);
+        setText(repCountElement, formatDuration(result.summary.validSeconds));
+        setText(formScoreElement, "—");
+        setText(rangeOfMotionElement, formatDuration(result.summary.bestSeconds));
+        setText(tempoElement, formatDuration(result.summary.sessionSeconds));
+        const countLabel = document.getElementById("repCountLabel");
+        const rangeLabel = document.getElementById("rangeOfMotionLabel");
+        const tempoLabel = document.getElementById("tempoLabel");
+        if (countLabel) countLabel.textContent = "Valid hold";
+        if (rangeLabel) rangeLabel.textContent = "Best hold";
+        if (tempoLabel) tempoLabel.textContent = "Session time";
+        setText(scoreVerdictElement, result.summary.validSeconds > 0 ? "Hold completed" : "No valid hold");
+        setText(scoreSummaryElement, `${result.summary.status.replaceAll("-", " ")}; ${result.summary.trackingInterruptions} tracking interruptions; ${result.summary.alignmentObservations} alignment observations.`);
+
+        const summaryElement = document.getElementById("plankSummary");
+        const exerciseSummary = document.getElementById("exerciseSummary");
+        if (exerciseSummary) { exerciseSummary.hidden = true; exerciseSummary.innerHTML = ""; }
+        if (summaryElement) {
+            summaryElement.hidden = false;
+            summaryElement.innerHTML = `<span class="ws-label">PLANK SESSION</span><h4>${esc(name)} hold summary</h4>
+                <dl><div><dt>Valid hold time</dt><dd>${esc(formatDuration(result.summary.validSeconds))}</dd></div>
+                <div><dt>Best uninterrupted hold</dt><dd>${esc(formatDuration(result.summary.bestSeconds))}</dd></div>
+                <div><dt>Current state</dt><dd>${esc(result.summary.status.replaceAll("-", " "))}</dd></div>
+                <div><dt>Session duration</dt><dd>${esc(formatDuration(result.summary.sessionSeconds))}</dd></div>
+                <div><dt>Tracking interruptions</dt><dd>${result.summary.trackingInterruptions}</dd></div>
+                <div><dt>Alignment observations</dt><dd>${result.summary.alignedObservations} / ${result.summary.alignmentObservations}</dd></div>
+                <div><dt>Mean / maximum body-line deviation</dt><dd>${Number.isFinite(result.summary.meanBodyLineDeviation) ? result.summary.meanBodyLineDeviation.toFixed(3) : "Not measured"} / ${Number.isFinite(result.summary.maxBodyLineDeviation) ? result.summary.maxBodyLineDeviation.toFixed(3) : "Not measured"}</dd></div>
+                <div><dt>Estimated alignment</dt><dd>${result.summary.assessment?.observed ? (result.summary.assessment.aligned ? "Aligned at last observation" : "Position adjustment at last observation") : "Not measured"}</dd></div></dl>
+                <p>${result.summary.feedback.map((message) => esc(message)).join(" ")}</p>
+                <small>2D pose estimate for exercise coaching; not a medical or safety assessment. No repetition count is used.</small>`;
+        }
+        const repSection = document.querySelector(".rs-reps");
+        if (repSection) repSection.hidden = true;
+        if (analysisFeedbackText) {
+            analysisFeedbackText.innerHTML = "";
+            result.summary.feedback.forEach((message) => {
+                const item = document.createElement("div");
+                item.className = "analysis-feedback-item";
+                item.textContent = message;
+                analysisFeedbackText.appendChild(item);
+            });
+        }
+    } else {
+        lastPlankSummary = null;
+        const plankElement = document.getElementById("plankSummary");
+        if (plankElement) { plankElement.hidden = true; plankElement.innerHTML = ""; }
+        setAnalyzedReps(result.reps);
+        updateAnalyzerMetrics(result.reps);
+        const countLabel = document.getElementById("repCountLabel");
+        const rangeLabel = document.getElementById("rangeOfMotionLabel");
+        const tempoLabel = document.getElementById("tempoLabel");
+        if (countLabel) countLabel.textContent = "Reps";
+        if (rangeLabel) rangeLabel.textContent = "Average movement range";
+        if (tempoLabel) tempoLabel.textContent = "Average rep duration";
+        const repSection = document.querySelector(".rs-reps");
+        if (repSection) repSection.hidden = false;
+        renderExpandedSummary(exercise, result.summary.details);
+    }
+
+    setText(liveExerciseNameElement, name);
+    setIsVideoAnalysisComplete(true);
+    setIsProcessingVideo(false);
+    updateAnalysisStatus("complete");
+}
+
+function renderExerciseRecognition(result) {
+    const panel = document.getElementById("exerciseRecognitionPanel");
+    const title = document.getElementById("exerciseRecognitionTitle");
+    const message = document.getElementById("exerciseRecognitionMessage");
+    const list = document.getElementById("exerciseRecognitionCandidates");
+    const confirm = document.getElementById("confirmDetectedExerciseBtn");
+    const correction = document.getElementById("correctExerciseSelect");
+    if (!panel || !title || !message || !list || !confirm) return;
+
+    const statusTitle = {
+        "candidate-needs-confirmation": `Possible match: ${EXERCISE_NAMES[result.predictedExercise] || "Exercise"}`,
+        ambiguous: "More than one movement pattern fits",
+        "multiple-exercises-detected": "This clip may contain multiple exercises",
+        "insufficient-body-visibility": "The body was not visible clearly enough",
+        "poor-quality-video": "Pose tracking was interrupted too often",
+        "insufficient-input": "More movement is needed",
+        "unknown-exercise": "No supported exercise was clear enough"
+    };
+    title.textContent = statusTitle[result.status] || "Review the exercise choice";
+    message.textContent = `${result.reason} ${result.validFrames} of ${result.sampledFrames} sampled frames contained a usable pose.`;
+    list.replaceChildren();
+    for (const candidate of result.candidates || []) {
+        const item = document.createElement("li");
+        const name = document.createElement("strong");
+        name.textContent = EXERCISE_NAMES[candidate.exercise] || candidate.exercise;
+        const evidence = document.createElement("span");
+        evidence.textContent = (candidate.evidence || []).join(" · ");
+        item.append(name, evidence);
+        list.appendChild(item);
+    }
+    confirm.hidden = result.status !== "candidate-needs-confirmation";
+    confirm.textContent = result.predictedExercise
+        ? `Confirm ${EXERCISE_NAMES[result.predictedExercise]} and analyze`
+        : "Confirm suggestion";
+    if (correction) correction.value = "";
+    panel.hidden = false;
+    panel.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function renderClassificationReport() {
+    const report = document.getElementById("classificationReport");
+    const exportButton = document.getElementById("exportLabeledPoseBtn");
+    if (!report || !lastClassificationMetadata) {
+        if (report) report.hidden = true;
+        if (exportButton) exportButton.hidden = true;
+        return;
+    }
+    const name = EXERCISE_NAMES[lastClassificationMetadata.confirmedExercise] || "Exercise";
+    report.replaceChildren();
+    const label = document.createElement("span");
+    label.className = "ws-label";
+    label.textContent = "EXERCISE RECOGNITION";
+    const heading = document.createElement("h4");
+    const manualOnly = lastClassificationMetadata.method === "manual-selection";
+    heading.textContent = manualOnly
+        ? `Manually selected: ${name}`
+        : lastClassificationMetadata.manuallyCorrected
+            ? `You corrected the suggestion to ${name}`
+            : lastClassificationMetadata.predictedExercise
+                ? `You confirmed ${name}`
+                : `You selected ${name} after an unclear result`;
+    const note = document.createElement("p");
+    const hadSuggestion = Boolean(lastClassificationMetadata.predictedExercise);
+    note.textContent = manualOnly
+        ? "Manual exercise selection was used; the automatic recognizer did not choose this analyzer."
+        : hadSuggestion
+            ? "Experimental temporal pose rules produced a possible match. Recognition is not trained or calibrated; your confirmation selected this analyzer."
+            : "Automatic recognition did not produce a clear exercise candidate. You selected this analyzer manually; no confidence score is available.";
+    report.append(label, heading, note);
+    if (lastClassificationResult) {
+        const exportTitle = document.createElement("p");
+        exportTitle.className = "pose-export-title";
+        exportTitle.textContent = "Optional data collection · downloads pose points only, never the video.";
+        report.appendChild(exportTitle);
+        const options = document.createElement("div");
+        options.className = "pose-export-options";
+        const field = (caption, id, control) => {
+            const wrapper = document.createElement("label");
+            wrapper.htmlFor = id;
+            wrapper.append(document.createTextNode(caption), control);
+            control.id = id;
+            control.name = id;
+            return wrapper;
+        };
+        const textInput = document.createElement("input");
+        textInput.type = "text";
+        textInput.maxLength = 80;
+        textInput.placeholder = "e.g. participant-04";
+        textInput.autocomplete = "off";
+        options.appendChild(field("Anonymous participant/session code", "poseDatasetGroupId", textInput));
+
+        const createSelect = (values, selected) => {
+            const select = document.createElement("select");
+            for (const [value, text] of values) {
+                const option = document.createElement("option");
+                option.value = value;
+                option.textContent = text;
+                select.appendChild(option);
+            }
+            select.value = selected;
+            return select;
+        };
+        options.appendChild(field("Verified dataset label", "poseDatasetLabel", createSelect([
+            ...EXERCISES.map(({ id, name }) => [id, name]), ["unknown", "Unknown / other"], ["multiple", "Multiple exercises"]
+        ], lastClassificationMetadata.confirmedExercise)));
+        options.appendChild(field("Camera view", "poseDatasetView", createSelect([
+            ["unknown", "View not recorded"], ["side", "Side"], ["front", "Front"], ["three-quarter", "Three-quarter"]
+        ], "unknown")));
+        options.appendChild(field("Lighting", "poseDatasetLighting", createSelect([
+            ["unknown", "Lighting not recorded"], ["bright", "Bright"], ["normal", "Normal"], ["dim", "Dim"]
+        ], "unknown")));
+        options.appendChild(field("Movement quality", "poseDatasetQuality", createSelect([
+            ["unknown", "Quality not recorded"], ["complete", "Complete cycle / hold"], ["incomplete", "Incomplete cycle"], ["occluded", "Partly occluded"]
+        ], "unknown")));
+        report.appendChild(options);
+        const privacy = document.createElement("p");
+        privacy.className = "pose-export-privacy";
+        privacy.textContent = "Pose coordinates can still be sensitive movement data. Export only with participant consent and use anonymous group codes; the file is not uploaded by FormFit.";
+        report.appendChild(privacy);
+    }
+    report.hidden = false;
+    if (exportButton) exportButton.hidden = !lastClassificationResult;
+}
+
+function confirmExerciseChoice(exercise) {
+    if (!awaitingExerciseConfirmation || !lastClassificationResult || !EXERCISES.some((item) => item.id === exercise)) return;
+    const predictedExercise = lastClassificationResult?.predictedExercise || null;
+    lastClassificationMetadata = {
+        status: lastClassificationResult?.status || "manual-selection",
+        method: lastClassificationResult?.method || "manual-selection",
+        predictedExercise,
+        confirmedExercise: exercise,
+        confidence: null,
+        calibrated: false,
+        manuallyCorrected: Boolean(predictedExercise && predictedExercise !== exercise)
+    };
+    setSelectedExercise(exercise);
+    updateExerciseSelectionUI(exercise);
+    manualExerciseExplicitlySelected = true;
+    awaitingExerciseConfirmation = false;
+    const panel = document.getElementById("exerciseRecognitionPanel");
+    if (panel) panel.hidden = true;
+    setText(analysisStatusElement, "Analyzing your confirmed exercise");
+    finishCurrentAnalysis();
+}
+
+document.getElementById("confirmDetectedExerciseBtn")?.addEventListener("click", () => {
+    if (lastClassificationResult?.predictedExercise) {
+        confirmExerciseChoice(lastClassificationResult.predictedExercise);
+    }
+});
+
+document.getElementById("analyzeCorrectedExerciseBtn")?.addEventListener("click", () => {
+    const exercise = document.getElementById("correctExerciseSelect")?.value;
+    if (!exercise) {
+        const message = document.getElementById("exerciseRecognitionMessage");
+        if (message) message.textContent = "Choose one of the seven exercises above to continue.";
+        return;
+    }
+    confirmExerciseChoice(exercise);
+});
+
+document.getElementById("exportLabeledPoseBtn")?.addEventListener("click", () => {
+    if (!lastClassificationMetadata?.confirmedExercise) return;
+    try {
+        const sample = buildLabeledPoseSample(getPoseHistory(), document.getElementById("poseDatasetLabel")?.value || lastClassificationMetadata.confirmedExercise, {
+            source: analyzerWorkspace?.dataset.inputMode === "camera" ? "camera" : "upload",
+            groupId: document.getElementById("poseDatasetGroupId")?.value || "",
+            view: document.getElementById("poseDatasetView")?.value || "unknown",
+            lighting: document.getElementById("poseDatasetLighting")?.value || "unknown",
+            cycleQuality: document.getElementById("poseDatasetQuality")?.value || "unknown",
+            recordingId: globalThis.crypto?.randomUUID?.() || `sample-${Date.now()}`
+        });
+        const blob = new Blob([JSON.stringify(sample, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `formfit-pose-sample-${sample.label}-${sample.recordingId}.json`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+    } catch (error) {
+        console.error("Could not export pose sample:", error);
+        setText(document.getElementById("saveStatus"), error.message || "Pose sample could not be exported.");
+    }
+});
+
+function finishCurrentAnalysis() {
 
         setIsProcessingVideo(
             false
@@ -1102,7 +1651,7 @@ video.addEventListener(
 
         console.log(
             "Exercise:",
-            getSelectedExercise()
+            automaticDetectionEnabled ? "automatic detection" : getSelectedExercise()
         );
 
 
@@ -1125,6 +1674,14 @@ video.addEventListener(
             poseHistory.length
         );
 
+        if (automaticDetectionEnabled && !lastClassificationMetadata) {
+            lastClassificationResult = classifyExerciseSequence(poseHistory);
+            awaitingExerciseConfirmation = true;
+            renderExerciseRecognition(lastClassificationResult);
+            setText(analysisStatusElement, "Review or correct the exercise suggestion");
+            return;
+        }
+
 
         // ====================================================
         // NO FRAME DATA
@@ -1138,7 +1695,13 @@ video.addEventListener(
                 "No pose frames were collected."
             );
 
-            if (getSelectedExercise() === "bicep-curl") {
+            if (analyzerWorkspace?.dataset.inputMode === "camera") {
+                showLiveCameraError(
+                    getSelectedExercise() === "bicep-curl"
+                        ? "No arm pose was tracked. Keep your shoulder, elbow and wrist visible, then try again."
+                        : "No body pose was tracked. Keep your full body visible, then try again."
+                );
+            } else if (getSelectedExercise() === "bicep-curl") {
                 const curlErrorElement =
                     document.getElementById("analysisErrorMessage");
                 if (curlErrorElement) {
@@ -1154,6 +1717,29 @@ video.addEventListener(
 
             return;
 
+        }
+
+        if (!lastClassificationMetadata) {
+            lastClassificationMetadata = {
+                status: "manual-selection",
+                method: "manual-selection",
+                predictedExercise: null,
+                confirmedExercise: getSelectedExercise(),
+                confidence: null,
+                calibrated: false,
+                manuallyCorrected: false
+            };
+        }
+
+        const expandedExercise = getSelectedExercise();
+        if (EXPANDED_EXERCISES[expandedExercise]) {
+            try {
+                finishExpandedExerciseAnalysis(expandedExercise, poseHistory);
+            } catch (error) {
+                console.error("Expanded exercise analysis failed:", error);
+                updateAnalysisStatus("error");
+            }
+            return;
         }
 
 
@@ -1219,6 +1805,10 @@ video.addEventListener(
                     error
                 );
 
+                if (analyzerWorkspace?.dataset.inputMode === "camera") {
+                    showLiveCameraError("We couldn't assess this camera view. Position the camera steadily at your side and retry.");
+                }
+
 
                 updateAnalysisStatus(
                     "error"
@@ -1279,6 +1869,10 @@ video.addEventListener(
                 console.warn(
                     "Please upload a proper side-view squat video."
                 );
+
+                if (analyzerWorkspace?.dataset.inputMode === "camera") {
+                    showLiveCameraError("For squat feedback, place the camera at your side so your hips, knees and ankles are visible.");
+                }
 
 
                 updateAnalysisStatus(
@@ -1852,6 +2446,9 @@ video.addEventListener(
 
             if (!curlView.valid) {
                 console.warn("Bicep curl view rejected:", curlView.message);
+                if (analyzerWorkspace?.dataset.inputMode === "camera") {
+                    showLiveCameraError(curlView.message || "Keep your shoulder, elbow and wrist visible, then try again.");
+                }
                 updateAnalysisStatus("error");
                 return;
             }
@@ -2393,8 +2990,9 @@ video.addEventListener(
             "error"
         );
 
-    }
-);
+}
+
+video.addEventListener("ended", finishCurrentAnalysis);
 
 // ============================================================
 // NAVBAR / MOBILE NAVIGATION
@@ -2712,6 +3310,36 @@ function resetResultsUI() {
 
     resetSaveButton();
 
+    lastClassificationResult = null;
+    lastClassificationMetadata = null;
+    awaitingExerciseConfirmation = false;
+    const recognitionPanel = document.getElementById("exerciseRecognitionPanel");
+    if (recognitionPanel) recognitionPanel.hidden = true;
+    const classificationReport = document.getElementById("classificationReport");
+    if (classificationReport) { classificationReport.hidden = true; classificationReport.replaceChildren(); }
+    const exportButton = document.getElementById("exportLabeledPoseBtn");
+    if (exportButton) exportButton.hidden = true;
+
+    lastLiveWorkoutDuration = null;
+    liveWorkoutStartedAt = null;
+    lastLiveDetectionFrame = 0;
+    lastLiveRepCount = 0;
+    lastPlankSummary = null;
+    lastExpandedSummary = null;
+    lastAnalysisDurationSeconds = null;
+    setLiveWorkoutStartedAt(null);
+    setLastLiveTimestamp(-1);
+
+    if (liveTimerInterval) {
+        clearInterval(liveTimerInterval);
+        liveTimerInterval = null;
+    }
+
+    if (liveDetectionInterval) {
+        clearInterval(liveDetectionInterval);
+        liveDetectionInterval = null;
+    }
+
     resultsAnimated = false;
     latestAnalyzedReps = [];
 
@@ -2719,9 +3347,8 @@ function resetResultsUI() {
     setText(formScoreElement, "—");
     setText(rangeOfMotionElement, "—");
     setText(tempoElement, "—");
-    setText(elbowStabilityElement, "—");
-    setText(torsoStabilityElement, "—");
-    setText(confidenceElement, "—");
+    setExerciseResultPresentation(getSelectedExercise());
+    updateExerciseScoreStats([]);
     const romLabel = document.getElementById("rangeOfMotionLabel");
     const tempoLabel = document.getElementById("tempoLabel");
     if (romLabel) romLabel.textContent = "Range of motion";
@@ -2748,6 +3375,26 @@ function resetResultsUI() {
     if (priorityFixElement) priorityFixElement.hidden = true;
 
     progressElement?.style.setProperty("--progress", "0");
+
+    setText(liveRepCountElement, "0");
+    if (liveRepLabelElement) liveRepLabelElement.textContent = getSelectedExercise() === "plank" ? "Valid hold" : "Repetitions";
+    if (liveBestHoldElement) liveBestHoldElement.textContent = "0:00";
+    if (liveBestHoldMetric) liveBestHoldMetric.hidden = getSelectedExercise() !== "plank";
+    setText(liveJointAngleElement, "—");
+    setText(liveWorkoutTimerElement, "0:00");
+    setLiveTrackingStatus("Waiting");
+    setText(
+        liveCoachingCueElement,
+        "Start the camera, position yourself in view, then begin your workout."
+    );
+    const plankSummary = document.getElementById("plankSummary");
+    const repBreakdown = document.querySelector(".rs-reps");
+    if (plankSummary) { plankSummary.hidden = true; plankSummary.innerHTML = ""; }
+    const exerciseSummary = document.getElementById("exerciseSummary");
+    if (exerciseSummary) { exerciseSummary.hidden = true; exerciseSummary.innerHTML = ""; }
+    if (repBreakdown) repBreakdown.hidden = false;
+    const resultRepLabel = document.getElementById("repCountLabel");
+    if (resultRepLabel) resultRepLabel.textContent = "Reps";
 }
 
 
@@ -2895,16 +3542,20 @@ function isPositiveFeedback(text) {
         t.startsWith("excellent ") || t.includes("good squat mechanics");
 }
 
-function formatTile(value, fmt) {
+function isCorrectionFeedback(text) {
+    return /^(try to|keep your|tracking is unclear|tracking lost|position adjustment|your left\/right|body-line deviation reached)/i.test(text.trim());
+}
+
+function formatTile(value, fmt, showMissing = false) {
 
     if (fmt === "text") {
-        if (value == null || value === "") return null;
+        if (value == null || value === "") return showMissing ? "Not measured" : null;
         const text = String(value);
         return text.charAt(0).toUpperCase() + text.slice(1);
     }
 
     const n = num(value);
-    if (n === null) return null;
+    if (n === null) return showMissing ? "Not measured" : null;
 
     switch (fmt) {
         case "deg": return `${n.toFixed(1)}°`;
@@ -2924,7 +3575,6 @@ const REP_METRICS = {
         phases: ["Descent", "Ascent"],
         scores: [
             { label: "Depth", short: "Depth", get: (r) => r.depthScore },
-            { label: "Knee position", short: "Knee", get: (r) => r.kneeScore },
             { label: "Hip position", short: "Hip", get: (r) => r.hipScore },
             { label: "Torso control", short: "Torso", get: (r) => r.torsoScore },
             { label: "Bottom stability", short: "Stability", get: (r) => r.bottomStabilityScore }
@@ -2959,6 +3609,75 @@ const REP_METRICS = {
             { label: "Duration", fmt: "sec", get: (r) => r.duration },
             { label: "Arm", fmt: "text", get: (r) => r.side ?? r.primarySide },
             { label: "Tracking confidence", fmt: "pct", get: confidenceOf }
+        ]
+    },
+
+    "push-up": {
+        mid: "bottomTime", phases: ["Lowering", "Rising"], scores: [],
+        tiles: [
+            { label: "Top elbow angle", fmt: "deg", get: (r) => r.metrics?.topElbowAngle, showMissing: true },
+            { label: "Bottom elbow angle", fmt: "deg", get: (r) => r.metrics?.bottomElbowAngle, showMissing: true },
+            { label: "Bottom shoulder angle", fmt: "deg", get: (r) => r.metrics?.bottomShoulderAngle, showMissing: true },
+            { label: "Elbow angle range", fmt: "deg", get: (r) => r.metrics?.elbowAngleRange, showMissing: true },
+            { label: "Mean body-line deviation", fmt: "ratio", get: (r) => r.metrics?.meanBodyLineDeviation, showMissing: true },
+            { label: "Maximum body-line deviation", fmt: "ratio", get: (r) => r.metrics?.maxBodyLineDeviation, showMissing: true },
+            { label: "Lowering duration", fmt: "sec", get: (r) => r.metrics?.descentDurationSeconds, showMissing: true },
+            { label: "Rising duration", fmt: "sec", get: (r) => r.metrics?.ascentDurationSeconds, showMissing: true },
+            { label: "Tracking confidence", fmt: "pct", get: confidenceOf, showMissing: true }
+        ]
+    },
+
+    lunge: {
+        mid: "bottomTime", phases: ["Descent", "Return"], scores: [],
+        tiles: [
+            { label: "Tracked front leg", fmt: "text", get: (r) => r.side, showMissing: true },
+            { label: "Front knee at start", fmt: "deg", get: (r) => r.metrics?.frontKneeAngleAtStart, showMissing: true },
+            { label: "Front knee at bottom", fmt: "deg", get: (r) => r.metrics?.frontKneeAngleAtBottom, showMissing: true },
+            { label: "Rear knee at bottom", fmt: "deg", get: (r) => r.metrics?.rearKneeAngleAtBottom, showMissing: true },
+            { label: "Minimum hip angle", fmt: "deg", get: (r) => r.metrics?.hipAngleMinimum, showMissing: true },
+            { label: "Maximum hip angle", fmt: "deg", get: (r) => r.metrics?.hipAngleMaximum, showMissing: true },
+            { label: "Torso inclination change", fmt: "deg", get: (r) => r.metrics?.torsoInclinationChange, showMissing: true },
+            { label: "Descent duration", fmt: "sec", get: (r) => r.metrics?.descentDurationSeconds, showMissing: true },
+            { label: "Return duration", fmt: "sec", get: (r) => r.metrics?.ascentDurationSeconds, showMissing: true },
+            { label: "Tracking confidence", fmt: "pct", get: confidenceOf, showMissing: true }
+        ]
+    },
+
+    deadlift: {
+        mid: "lockoutTime", phases: ["Lift", "Lowering"], scores: [],
+        tiles: [
+            { label: "Hip angle at start", fmt: "deg", get: (r) => r.metrics?.startHipAngle, showMissing: true },
+            { label: "Hip angle at lockout", fmt: "deg", get: (r) => r.metrics?.lockoutHipAngle, showMissing: true },
+            { label: "Hip-angle range", fmt: "deg", get: (r) => Number.isFinite(r.metrics?.maximumHipAngle) && Number.isFinite(r.metrics?.minimumHipAngle) ? r.metrics.maximumHipAngle - r.metrics.minimumHipAngle : null, showMissing: true },
+            { label: "Knee angle at start", fmt: "deg", get: (r) => r.metrics?.startKneeAngle, showMissing: true },
+            { label: "Minimum knee angle", fmt: "deg", get: (r) => r.metrics?.minimumKneeAngle, showMissing: true },
+            { label: "Maximum knee angle", fmt: "deg", get: (r) => r.metrics?.maximumKneeAngle, showMissing: true },
+            { label: "Torso inclination at start", fmt: "deg", get: (r) => r.metrics?.torsoInclinationAtStart, showMissing: true },
+            { label: "Torso inclination at lockout", fmt: "deg", get: (r) => r.metrics?.torsoInclinationAtLockout, showMissing: true },
+            { label: "Torso inclination change", fmt: "deg", get: (r) => r.metrics?.torsoInclinationChange, showMissing: true },
+            { label: "Lifting duration", fmt: "sec", get: (r) => r.metrics?.liftingDurationSeconds, showMissing: true },
+            { label: "Lowering duration", fmt: "sec", get: (r) => r.metrics?.loweringDurationSeconds, showMissing: true },
+            { label: "Lockout pause", fmt: "sec", get: (r) => r.metrics?.pauseDurationSeconds, showMissing: true },
+            { label: "Mean landmark visibility score", fmt: "pct", get: confidenceOf, showMissing: true }
+        ]
+    },
+
+    "shoulder-press": {
+        mid: "topTime", phases: ["Pressing", "Lowering"], scores: [],
+        tiles: [
+            { label: "Left bottom elbow angle", fmt: "deg", get: (r) => r.metrics?.leftBottomElbowAngle, showMissing: true },
+            { label: "Right bottom elbow angle", fmt: "deg", get: (r) => r.metrics?.rightBottomElbowAngle, showMissing: true },
+            { label: "Left top elbow angle", fmt: "deg", get: (r) => r.metrics?.leftTopElbowAngle, showMissing: true },
+            { label: "Right top elbow angle", fmt: "deg", get: (r) => r.metrics?.rightTopElbowAngle, showMissing: true },
+            { label: "Left shoulder angle at top", fmt: "deg", get: (r) => r.metrics?.leftShoulderAngleAtTop, showMissing: true },
+            { label: "Right shoulder angle at top", fmt: "deg", get: (r) => r.metrics?.rightShoulderAngleAtTop, showMissing: true },
+            { label: "Left arm elevation", fmt: "deg", get: (r) => r.metrics?.leftArmElevationMax, showMissing: true },
+            { label: "Right arm elevation", fmt: "deg", get: (r) => r.metrics?.rightArmElevationMax, showMissing: true },
+            { label: "Top elbow-angle difference", fmt: "deg", get: (r) => r.metrics?.topElbowAngleDifference, showMissing: true },
+            { label: "Arm-elevation difference", fmt: "deg", get: (r) => r.metrics?.armElevationDifference, showMissing: true },
+            { label: "Pressing duration", fmt: "sec", get: (r) => r.metrics?.pressingDurationSeconds, showMissing: true },
+            { label: "Lowering duration", fmt: "sec", get: (r) => r.metrics?.loweringDurationSeconds, showMissing: true },
+            { label: "Tracking confidence", fmt: "pct", get: confidenceOf, showMissing: true }
         ]
     }
 };
@@ -3143,7 +3862,7 @@ function renderRepDetail(index) {
     // ----- measurements -----
 
     const tiles = cfg.tiles
-        .map((t) => ({ label: t.label, text: formatTile(t.get(d), t.fmt) }))
+        .map((t) => ({ label: t.label, text: formatTile(t.get(d), t.fmt, t.showMissing) }))
         .filter((t) => t.text !== null);
 
     const tilesHTML = tiles.length
@@ -3160,18 +3879,20 @@ function renderRepDetail(index) {
     const notes = (Array.isArray(d.feedback) ? d.feedback : [])
         .filter((t) => typeof t === "string" && t.trim().length > 0);
 
-    const fixes = notes.filter((t) => !isPositiveFeedback(t));
+    const fixes = notes.filter(isCorrectionFeedback);
     const goods = notes.filter(isPositiveFeedback);
+    const observations = notes.filter((text) => !isCorrectionFeedback(text) && !isPositiveFeedback(text));
 
-    const noteHTML = (text, positive) =>
-        `<div class="rd-note ${positive ? "is-positive" : "is-correction"}"><i>${positive ? "✓" : "!"}</i><span>${esc(text)}</span></div>`;
+    const noteHTML = (text, kind) =>
+        `<div class="rd-note ${kind === "positive" ? "is-positive" : kind === "correction" ? "is-correction" : "is-observation"}"><i>${kind === "positive" ? "✓" : kind === "correction" ? "!" : "·"}</i><span>${esc(text)}</span></div>`;
 
     const notesHTML = notes.length
         ? `<div class="rd-section">
                <span class="ws-label">Coach notes for this rep</span>
                <div class="rd-notes">
-                   ${fixes.map((t) => noteHTML(t, false)).join("")}
-                   ${goods.map((t) => noteHTML(t, true)).join("")}
+                   ${fixes.map((t) => noteHTML(t, "correction")).join("")}
+                   ${goods.map((t) => noteHTML(t, "positive")).join("")}
+                   ${observations.map((t) => noteHTML(t, "observation")).join("")}
                </div>
            </div>`
         : "";
@@ -3189,7 +3910,7 @@ function renderRepDetail(index) {
                     <span class="ws-label">Rep ${index + 1} of ${repRecords.length}</span>
                     <h5>Rep ${esc(rec.n)}${formScore !== null ? `<span class="rd-badge">${verdictOf(formScore)}</span>` : ""}</h5>
                     ${timeText ? `<p class="rd-time">${timeText}</p>` : ""}
-                    ${seekTo !== undefined
+                    ${seekTo !== undefined && analyzerWorkspace?.dataset.inputMode !== "camera"
             ? `<button type="button" class="rd-watch">
                                <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1l9 5-9 5z"/></svg>
                                Watch this rep
@@ -3298,17 +4019,43 @@ function renderRepBreakdown(reps) {
 
 function renderResults() {
 
+    renderClassificationReport();
+
     const reps = latestAnalyzedReps;
+    const exercise = getSelectedExercise();
+    const liveSummarySuffix =
+        analyzerWorkspace?.dataset.inputMode === "camera" &&
+        Number.isFinite(lastLiveWorkoutDuration)
+            ? ` Live camera session · ${formatDuration(lastLiveWorkoutDuration)}.`
+            : "";
+
+    if (exercise === "plank" && lastPlankSummary) {
+        setText(scoreVerdictElement, lastPlankSummary.validSeconds > 0 ? "Hold tracked" : "No valid hold");
+        setText(scoreSummaryElement, `Valid alignment time: ${formatDuration(lastPlankSummary.validSeconds)}. Best uninterrupted hold: ${formatDuration(lastPlankSummary.bestSeconds)}.${liveSummarySuffix}`);
+        return;
+    }
 
     if (!reps.length) {
-        setText(scoreVerdictElement, "No reps detected");
-        const exercise = getSelectedExercise();
-        setText(
-            scoreSummaryElement,
-            exercise === "bicep-curl"
-                ? "We couldn't find a complete curl. Keep your shoulder, elbow and wrist visible, and curl through a clear range of motion."
-                : "We couldn't find a complete squat. Try a side view with your full body in frame."
-        );
+        setText(scoreVerdictElement, "No complete reps detected");
+        const guide = ({
+            "bicep-curl": "Keep your shoulder, elbow and wrist visible and complete a curl cycle.",
+            "push-up": "Use a side view, keep your full body visible and complete a controlled down-and-up cycle.",
+            lunge: "Keep both legs visible and complete the return to standing.",
+            deadlift: "Use a side view and complete a hinge, lockout and controlled return.",
+            "shoulder-press": "Keep your shoulders, elbows and wrists visible through a full press and return.",
+            squat: "Try a side view with your full body in frame and complete a full squat cycle."
+        })[exercise] || "Keep the required joints visible and complete a full movement cycle.";
+        setText(scoreSummaryElement, `We couldn't find a complete ${EXERCISE_NAMES[exercise]?.toLowerCase() || "movement"}. ${guide}${liveSummarySuffix}`);
+        return;
+    }
+
+    if (exercise === "deadlift") {
+        delete analyzerWorkspace.dataset.tier;
+        setText(scoreVerdictElement, "Not scored");
+        setText(scoreSummaryElement, `${reps.length} ${reps.length === 1 ? "rep" : "reps"} analyzed. No calibrated Deadlift form score is available; the measurements are 2D movement estimates.${liveSummarySuffix}`);
+        renderInsights();
+        renderRepBreakdown(reps);
+        animateMetricValues();
         return;
     }
 
@@ -3326,12 +4073,12 @@ function renderResults() {
     if (fixes.length) {
         setText(
             scoreSummaryElement,
-            `${reps.length} ${repWord} analyzed. ${fixes.length} ${fixes.length === 1 ? "thing" : "things"} to refine.`
+            `${reps.length} ${repWord} analyzed. ${fixes.length} ${fixes.length === 1 ? "thing" : "things"} to refine.${liveSummarySuffix}`
         );
     } else if (goods.length) {
-        setText(scoreSummaryElement, `${reps.length} ${repWord} analyzed. No corrections needed.`);
+        setText(scoreSummaryElement, `${reps.length} ${repWord} analyzed. No corrections needed.${liveSummarySuffix}`);
     } else {
-        setText(scoreSummaryElement, `${reps.length} ${repWord} analyzed.`);
+        setText(scoreSummaryElement, `${reps.length} ${repWord} analyzed.${liveSummarySuffix}`);
     }
 
     renderRepBreakdown(reps);
@@ -3469,9 +4216,20 @@ if (uploadArea) {
 
 function clearVideo() {
 
+    cameraRequestId += 1;
+    cameraStarting = false;
+    stopVideoProcessingLoop();
+    liveWorkoutActive = false;
+    stopLiveTimers();
+    stopLiveCameraTracks({ detach: true });
+
     setIsProcessingVideo(false);
 
     video.pause();
+    video.onloadedmetadata = null;
+    video.controls = true;
+    if (startCameraButton) startCameraButton.disabled = false;
+    if (cameraFacingSelect) cameraFacingSelect.disabled = false;
 
     resetAnalysisState();
     resetSmoothing();
@@ -3491,13 +4249,813 @@ function clearVideo() {
     resetResultsUI();
     hideDropError();
 
+    cameraStartupStatus = "Stopped";
+
     setWorkspaceState("idle");
 
     updateAnalysisStatus("idle");
+
+    refreshLiveCameraButtons();
 }
 
+
+function stopLiveTimers() {
+    if (liveTimerInterval) {
+        clearInterval(liveTimerInterval);
+        liveTimerInterval = null;
+    }
+
+    if (liveDetectionInterval) {
+        clearInterval(liveDetectionInterval);
+        liveDetectionInterval = null;
+    }
+}
+
+
+function stopLiveCameraTracks({ detach = false } = {}) {
+    const stream = liveCameraStream;
+    liveCameraStream = null;
+
+    if (stream) {
+        stream.getTracks().forEach((track) => track.stop());
+    }
+
+    if (detach) {
+        video.pause();
+        video.srcObject = null;
+        video.classList.remove("is-live-camera");
+        if (canvas.width && canvas.height) {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+        }
+    }
+
+    if (detach || stream) cameraStartupStatus = "Stopped";
+
+    refreshLiveCameraButtons();
+    updateCameraDiagnostics();
+}
+
+
+function refreshLiveCameraButtons() {
+    const hasCamera = Boolean(liveCameraStream);
+    const finished = analyzerWorkspace?.dataset.state === "results" ||
+        analyzerWorkspace?.dataset.state === "error";
+
+    if (startCameraButton) startCameraButton.hidden = hasCamera;
+    if (startWorkoutButton) startWorkoutButton.hidden = !hasCamera || liveWorkoutActive || finished;
+    if (stopWorkoutButton) stopWorkoutButton.hidden = !hasCamera || !liveWorkoutActive;
+    if (stopCameraButton) stopCameraButton.hidden = !hasCamera || liveWorkoutActive;
+    if (cameraFacingSelect) cameraFacingSelect.disabled = liveWorkoutActive;
+}
+
+
+function showLiveCameraError(message) {
+    if (liveCameraError) {
+        liveCameraError.textContent = message;
+        liveCameraError.hidden = false;
+    }
+}
+
+
+function hideLiveCameraError() {
+    if (liveCameraError) liveCameraError.hidden = true;
+}
+
+
+function setCameraDiagnostic(element, value) {
+    if (element) element.textContent = String(value);
+}
+
+
+function setLiveTrackingStatus(value) {
+    setText(liveTrackingStatusElement, value);
+    setCameraDiagnostic(cameraDiagnosticElements.tracking, value);
+}
+
+
+function cameraPolicyStatus() {
+    const policy = document.permissionsPolicy || document.featurePolicy;
+    if (!policy || typeof policy.allowsFeature !== "function") return "Not supported by this browser";
+    try {
+        return policy.allowsFeature("camera") ? "Allowed for this page" : "Blocked for this page";
+    } catch {
+        return "Could not read page policy";
+    }
+}
+
+
+function cameraErrorDetail(error) {
+    if (!error) return "None";
+    const name = error.name || "UnknownError";
+    const message = error.message?.trim() || "No browser message provided";
+    const constraint = error.constraint ? ` · constraint: ${error.constraint}` : "";
+    return `${name}: ${message}${constraint}`;
+}
+
+
+function updateCameraDiagnostics() {
+    const tracks = liveCameraStream?.getVideoTracks?.() || [];
+    const liveTrack = tracks.some((track) => track.readyState === "live");
+    const hasDimensions = video.videoWidth > 0 && video.videoHeight > 0;
+    const selectedOption = cameraFacingSelect?.selectedOptions?.[0];
+
+    setCameraDiagnostic(cameraDiagnosticElements.origin, window.location.origin);
+    setCameraDiagnostic(cameraDiagnosticElements.secure, window.isSecureContext ? "Yes" : "No");
+    setCameraDiagnostic(
+        cameraDiagnosticElements.api,
+        typeof navigator.mediaDevices?.getUserMedia === "function" ? "Available" : "Unavailable"
+    );
+    setCameraDiagnostic(cameraDiagnosticElements.policy, cameraPolicyStatus());
+    setCameraDiagnostic(cameraDiagnosticElements.permission, cameraPermissionState);
+    setCameraDiagnostic(cameraDiagnosticElements.count, cameraDeviceCount);
+    setCameraDiagnostic(cameraDiagnosticElements.selected, selectedOption?.textContent?.trim() || "Automatic");
+    setCameraDiagnostic(
+        cameraDiagnosticElements.stream,
+        liveTrack ? "Connected" : cameraStartupStatus
+    );
+    setCameraDiagnostic(
+        cameraDiagnosticElements.playback,
+        video.srcObject && !video.paused && !video.ended ? "Playing" : cameraStartupStatus
+    );
+    setCameraDiagnostic(
+        cameraDiagnosticElements.dimensions,
+        hasDimensions ? `${video.videoWidth} × ${video.videoHeight}` : "No usable frame yet"
+    );
+    setCameraDiagnostic(
+        cameraDiagnosticElements.model,
+        getPoseLandmarkerReady() ? "Loaded" : "Not loaded"
+    );
+    setCameraDiagnostic(
+        cameraDiagnosticElements.tracking,
+        liveTrackingStatusElement?.textContent?.trim() || "Waiting"
+    );
+    setCameraDiagnostic(cameraDiagnosticElements.error, cameraErrorDetail(cameraLastError));
+}
+
+
+async function checkCameraPermissionState() {
+    if (!navigator.permissions?.query) {
+        cameraPermissionState = "Permission status API unavailable";
+        updateCameraDiagnostics();
+        return;
+    }
+
+    const revision = ++cameraPermissionRevision;
+    try {
+        const permission = await navigator.permissions.query({ name: "camera" });
+        if (revision === cameraPermissionRevision && cameraPermissionState !== "granted") {
+            cameraPermissionState = permission.state;
+        }
+        permission.addEventListener("change", () => {
+            cameraPermissionState = permission.state;
+            updateCameraDiagnostics();
+        });
+    } catch {
+        if (revision === cameraPermissionRevision) cameraPermissionState = "Permission status unavailable";
+    }
+    updateCameraDiagnostics();
+}
+
+
+async function populateCameraSelector(activeStream) {
+    if (!cameraFacingSelect || !navigator.mediaDevices?.enumerateDevices) return;
+
+    try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const cameras = devices.filter((device) => device.kind === "videoinput");
+        cameraDeviceCount = String(cameras.length);
+        const selectableCameras = cameras.filter((device) => device.deviceId);
+        if (selectableCameras.length === 0) {
+            updateCameraDiagnostics();
+            return;
+        }
+
+        const previousValue = cameraFacingSelect.value;
+        const previousDeviceId = previousValue.startsWith("device:")
+            ? previousValue.slice("device:".length)
+            : "";
+        const activeDeviceId = activeStream?.getVideoTracks?.()[0]?.getSettings?.().deviceId || "";
+        cameraFacingSelect.replaceChildren(...selectableCameras.map((device, index) => {
+            const option = document.createElement("option");
+            option.value = `device:${device.deviceId}`;
+            option.textContent = `Camera ${index + 1}`;
+            return option;
+        }));
+
+        const preferredId = selectableCameras.some((device) => device.deviceId === previousDeviceId)
+            ? previousDeviceId
+            : activeDeviceId;
+        const selected = [...cameraFacingSelect.options].find((option) =>
+            option.value === `device:${preferredId}`
+        ) || cameraFacingSelect.options[0];
+        if (selected) cameraFacingSelect.value = selected.value;
+    } catch {
+        cameraDeviceCount = "Could not enumerate cameras";
+    }
+    updateCameraDiagnostics();
+}
+
+
+function requestedCameraConstraints() {
+    const selection = cameraFacingSelect?.value || "user";
+    const videoConstraints = {
+        width: { ideal: 1280 },
+        height: { ideal: 720 }
+    };
+    if (selection.startsWith("device:")) {
+        videoConstraints.deviceId = { exact: selection.slice("device:".length) };
+    } else {
+        videoConstraints.facingMode = { ideal: selection };
+    }
+    return { audio: false, video: videoConstraints };
+}
+
+
+function waitForUsableCameraFrame(stream, timeoutMs = 10000) {
+    return new Promise((resolve, reject) => {
+        let timeout;
+        const events = ["loadedmetadata", "loadeddata", "playing", "resize"];
+        const cleanup = () => {
+            window.clearTimeout(timeout);
+            events.forEach((eventName) => video.removeEventListener(eventName, check));
+            video.removeEventListener("error", failFromVideo);
+        };
+        const fail = (error) => {
+            cleanup();
+            reject(error);
+        };
+        const check = () => {
+            if (video.srcObject !== stream || !stream.active) {
+                fail(new DOMException("The camera stream ended during startup.", "AbortError"));
+                return;
+            }
+            if (video.videoWidth > 0 && video.videoHeight > 0 && video.readyState >= 2 &&
+                !video.paused && !video.ended) {
+                cleanup();
+                resolve();
+            }
+        };
+        const failFromVideo = () => {
+            const mediaError = video.error;
+            fail(new Error(mediaError
+                ? `The video element failed with media error ${mediaError.code}.`
+                : "The browser could not render a camera frame."));
+        };
+
+        events.forEach((eventName) => video.addEventListener(eventName, check));
+        video.addEventListener("error", failFromVideo, { once: true });
+        timeout = window.setTimeout(() => {
+            const error = new Error("Timed out waiting for a live camera frame with usable dimensions.");
+            error.name = "TimeoutError";
+            fail(error);
+        }, timeoutMs);
+        check();
+    });
+}
+
+
+function cameraErrorText(error) {
+    const name = error?.name || "UnknownError";
+    const message = error?.message?.trim();
+    const detail = message ? ` Browser detail: ${message}` : "";
+    switch (name) {
+        case "NotAllowedError":
+        case "PermissionDeniedError":
+            return `The browser blocked camera access. Check the page camera policy and Windows/browser permission. (${name}).${detail}`;
+        case "NotFoundError":
+        case "DevicesNotFoundError":
+            return `No camera device was found. (${name}).${detail}`;
+        case "NotReadableError":
+        case "TrackStartError":
+            return `The camera could not be opened. It may be in use by another app. (${name}).${detail}`;
+        case "OverconstrainedError":
+            return `The selected camera does not support the requested settings. Try another camera. (${name}${error.constraint ? `: ${error.constraint}` : ""}).${detail}`;
+        case "AbortError":
+            return `Camera startup was interrupted. (${name}).${detail}`;
+        case "SecurityError":
+            return `The browser security policy blocked camera access. Open the app on localhost or HTTPS. (${name}).${detail}`;
+        case "TypeError":
+            return `The browser rejected the camera API request or its constraints. (${name}).${detail}`;
+        default:
+            return `Camera startup failed. (${name}).${detail}`;
+    }
+}
+
+
+function cameraPreviewErrorText(error) {
+    const name = error?.name || "UnknownError";
+    const message = error?.message?.trim();
+    return `The camera stream opened, but preview startup failed (${name})${message ? `: ${message}` : ""}.`;
+}
+
+
+function setInputMode(mode) {
+    if (mode !== "upload" && mode !== "camera") return;
+    if (analyzerWorkspace?.dataset.inputMode === mode) return;
+
+    // Clear the previous source so a stream never survives leaving camera mode.
+    clearVideo();
+    analyzerWorkspace.dataset.inputMode = mode;
+    video.controls = mode === "upload";
+    video.muted = mode === "camera";
+    video.autoplay = mode === "camera";
+    applyWorkspaceCopy("idle");
+
+    modeButtons.forEach((button) => {
+        const selected = button.dataset.inputModeButton === mode;
+        button.classList.toggle("is-active", selected);
+        button.setAttribute("aria-pressed", String(selected));
+    });
+
+    setWorkspaceState("idle");
+    updateAnalysisStatus("idle");
+    refreshLiveCameraButtons();
+}
+
+
+function updateLiveTimer() {
+    if (!liveWorkoutStartedAt) return;
+    const seconds = (performance.now() - liveWorkoutStartedAt) / 1000;
+    setText(liveWorkoutTimerElement, formatDuration(seconds));
+}
+
+
+function liveLandmarkConfidence(landmarks, indices) {
+    const points = indices.map((index) => landmarks?.[index]);
+    if (points.some((point) => !point || !Number.isFinite(point.x) || !Number.isFinite(point.y))) {
+        return 0;
+    }
+
+    const confidence = Math.min(...points.map((point) => Number(point.visibility ?? point.presence ?? 1)));
+    return Number.isFinite(confidence) ? confidence : 0;
+}
+
+
+function handleLivePose(event) {
+    if (!liveWorkoutActive) return;
+
+    const frame = event.detail?.frame;
+    if (!event.detail?.found || !frame?.landmarks) {
+        if (automaticDetectionEnabled) {
+            setLiveTrackingStatus("Not in frame");
+            setText(liveJointAngleElement, "—");
+            setText(liveExerciseNameElement, "Auto-detect");
+            setText(liveCoachingCueElement, "Tracking is unclear. Keep your full body, including shoulders, hips, knees and ankles, in view.");
+            return;
+        }
+        const isPlank = getSelectedExercise() === "plank";
+        setLiveTrackingStatus(isPlank ? "Tracking lost" : "Not in frame");
+        setText(liveJointAngleElement, "—");
+        setText(
+            liveCoachingCueElement,
+            isPlank
+                ? "Tracking lost. The hold timer is paused until your shoulder, hip and ankle are visible again."
+                : getSelectedExercise() === "bicep-curl"
+                ? "Tracking is unclear. Keep your shoulder, elbow and wrist visible."
+                : "Tracking is unclear. Keep your whole body, including your feet, in frame."
+        );
+        return;
+    }
+
+    const landmarks = frame.landmarks;
+    if (automaticDetectionEnabled) {
+        const visibleBody = liveLandmarkConfidence(landmarks, [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]);
+        const candidate = lastClassificationResult?.status === "candidate-needs-confirmation"
+            ? lastClassificationResult.predictedExercise : null;
+        const candidateName = candidate ? EXERCISE_NAMES[candidate] || "movement" : null;
+        setLiveTrackingStatus(visibleBody >= 0.45 ? (candidateName ? "Review at finish" : "Collecting movement") : "Improve visibility");
+        setText(liveAngleLabelElement, "Pose tracking");
+        setText(liveJointAngleElement, "—");
+        setText(liveExerciseNameElement, candidateName ? `Possible: ${candidateName}` : "Auto-detect");
+        setText(liveCoachingCueElement, visibleBody < 0.45
+            ? "Some body landmarks are unclear. Step back and keep your full body visible."
+            : candidateName
+                ? `Possible ${candidateName} pattern. Keep moving; recognition is experimental and will need your confirmation when you stop.`
+                : "Collecting movement over time. Continue through several repetitions or hold your position; no exercise is selected yet.");
+        return;
+    }
+
+    const expanded = EXPANDED_EXERCISES[getSelectedExercise()];
+    if (expanded) {
+        const assessment = expanded.assess(frame);
+        const isPlank = expanded.mode === "hold";
+        setLiveTrackingStatus(assessment.valid ? (isPlank && assessment.aligned ? "Aligned" : "Tracking") : "Adjust position");
+        setText(liveAngleLabelElement, isPlank ? "Body alignment" : ({
+            "push-up": "Elbow angle", lunge: "Knee angle", deadlift: "Hip angle", "shoulder-press": "Elbow angle"
+        })[getSelectedExercise()]);
+        setText(liveJointAngleElement, isPlank
+            ? (assessment.valid ? "Aligned" : "Adjust")
+            : Number.isFinite(assessment.angle) ? `${Math.round(assessment.angle)}°` : "—");
+        setText(liveExerciseNameElement, EXERCISE_NAMES[getSelectedExercise()]);
+        setText(liveCoachingCueElement, assessment.feedback);
+        if (liveRepLabelElement) liveRepLabelElement.textContent = isPlank ? "Valid hold" : "Repetitions";
+        if (liveBestHoldMetric) liveBestHoldMetric.hidden = !isPlank;
+        return;
+    }
+    const isCurl = getSelectedExercise() === "bicep-curl";
+    const sides = isCurl
+        ? [
+            { angle: frame.angles?.leftElbow, score: liveLandmarkConfidence(landmarks, [11, 13, 15]) },
+            { angle: frame.angles?.rightElbow, score: liveLandmarkConfidence(landmarks, [12, 14, 16]) }
+        ]
+        : [
+            { angle: frame.angles?.leftKnee, score: liveLandmarkConfidence(landmarks, [11, 23, 25, 27]) },
+            { angle: frame.angles?.rightKnee, score: liveLandmarkConfidence(landmarks, [12, 24, 26, 28]) }
+        ];
+    const best = sides.filter((side) => Number.isFinite(side.angle))
+        .sort((a, b) => b.score - a.score)[0];
+    const confidence = best?.score ?? 0;
+
+    if (confidence < 0.45) {
+        setLiveTrackingStatus("Adjust position");
+        setText(liveJointAngleElement, "—");
+        setText(
+            liveCoachingCueElement,
+            isCurl
+                ? "Tracking is unclear. Keep both arms visible and improve the lighting."
+                : "Tracking is unclear. Step back so your full body is visible."
+        );
+        return;
+    }
+
+    setLiveTrackingStatus(`${Math.round(confidence * 100)}%`);
+    setText(liveAngleLabelElement, isCurl ? "Elbow angle" : "Knee angle");
+    setText(liveJointAngleElement, best ? `${Math.round(best.angle)}°` : "—");
+    setText(liveExerciseNameElement, isCurl ? "Bicep Curl" : "Squat");
+    if (liveCoachingCueElement?.textContent.startsWith("Tracking is unclear")) {
+        liveCoachingCueElement.textContent = "Tracking looks steady. Move at a controlled pace.";
+    }
+}
+
+
+function detectLiveRepetitions() {
+    if (!liveWorkoutActive) return;
+    const frames = getPoseHistory();
+    if (frames.length < 6 || frames.length - lastLiveDetectionFrame < 8) return;
+
+    lastLiveDetectionFrame = frames.length;
+
+    try {
+        if (automaticDetectionEnabled) {
+            const result = classifyExerciseSequence(frames);
+            lastClassificationResult = result;
+            if (result.status === "candidate-needs-confirmation") {
+                const candidateName = EXERCISE_NAMES[result.predictedExercise] || "movement";
+                setText(liveExerciseNameElement, `Possible: ${candidateName}`);
+                setText(liveCoachingCueElement, `Possible ${candidateName} pattern. Keep moving; recognition is experimental and will need your confirmation when you stop.`);
+                setLiveTrackingStatus("Review at finish");
+            } else {
+                setText(liveExerciseNameElement, "Auto-detect");
+                setText(liveCoachingCueElement, result.reason || "Gathering pose frames before suggesting an exercise.");
+                setLiveTrackingStatus(result.status === "insufficient-body-visibility" || result.status === "poor-quality-video" ? "Improve visibility" : "Collecting movement");
+            }
+            return;
+        }
+        const exercise = getSelectedExercise();
+        const expanded = EXPANDED_EXERCISES[exercise];
+        if (expanded?.mode === "hold") {
+            const sessionDuration = liveWorkoutStartedAt ? Math.max(0, (performance.now() - liveWorkoutStartedAt) / 1000) : 0;
+            const summary = expanded.summarize(frames, { sessionDuration });
+            lastPlankSummary = summary;
+            if (liveRepLabelElement) liveRepLabelElement.textContent = "Valid hold";
+            if (liveBestHoldMetric) liveBestHoldMetric.hidden = false;
+            setText(liveRepCountElement, formatDuration(summary.validSeconds));
+            setText(liveBestHoldElement, formatDuration(summary.bestSeconds));
+            setText(liveAngleLabelElement, "Body alignment");
+            setText(liveJointAngleElement, summary.status === "tracking-lost" ? "Tracking lost"
+                : summary.status === "position-adjustment" ? "Adjust" : "Aligned");
+            setText(liveCoachingCueElement, summary.assessment?.feedback || "Move into a side plank position and keep your body joints visible.");
+            setLiveTrackingStatus(summary.status === "tracking-lost" ? "Tracking lost"
+                : summary.status === "position-adjustment" ? "Adjust position" : "Valid hold");
+            return;
+        }
+        if (expanded?.mode === "reps") {
+            const reps = expanded.detect(frames);
+            const detectedCount = reps.length;
+            setText(liveRepCountElement, String(detectedCount));
+            setText(repCountElement, String(detectedCount));
+            if (detectedCount > lastLiveRepCount) {
+                lastLiveRepCount = detectedCount;
+                const latest = reps[detectedCount - 1];
+                setText(liveCoachingCueElement, latest.feedback?.[0] || "Complete the full movement before the next repetition.");
+            }
+            return;
+        }
+        let reps = [];
+        if (getSelectedExercise() === "bicep-curl") {
+            const view = checkBicepCurlViewQuality(frames);
+            if (view.valid) reps = detectBicepCurlReps(frames, view.side);
+        } else {
+            reps = detectSquatReps(frames);
+        }
+
+        const detectedCount = Array.isArray(reps) ? reps.length : 0;
+        if (detectedCount > lastLiveRepCount) {
+            lastLiveRepCount = detectedCount;
+            setText(liveRepCountElement, String(detectedCount));
+            setText(repCountElement, String(detectedCount));
+
+            const completedRep = reps[detectedCount - 1];
+            const analyzedRep = getSelectedExercise() === "bicep-curl"
+                ? analyzeBicepCurlRep(completedRep, frames)
+                : analyzeRep(completedRep, frames);
+            const feedback = Array.isArray(analyzedRep?.feedback)
+                ? analyzedRep.feedback.find((item) => typeof item === "string" && item.trim())
+                : null;
+
+            setText(
+                liveCoachingCueElement,
+                feedback || "Repetition complete. Keep your next movement controlled."
+            );
+        }
+    } catch (error) {
+        console.warn("Live repetition update failed:", error);
+    }
+}
+
+
+function stopLiveWorkout() {
+    if (!liveWorkoutActive) return;
+
+    lastLiveWorkoutDuration = liveWorkoutStartedAt
+        ? Math.max(0, (performance.now() - liveWorkoutStartedAt) / 1000)
+        : 0;
+    liveWorkoutActive = false;
+    stopVideoProcessingLoop();
+    stopLiveTimers();
+    updateLiveTimer();
+    setLiveWorkoutStartedAt(null);
+    setIsProcessingVideo(false);
+    video.pause();
+    stopLiveCameraTracks({ detach: false });
+    setText(analysisStatusElement, "Workout ended · reviewing your movement");
+    setWorkspaceState("analyzing");
+    finishCurrentAnalysis();
+    refreshLiveCameraButtons();
+}
+
+
+async function startCamera() {
+    if (analyzerWorkspace?.dataset.inputMode !== "camera" || liveWorkoutActive || cameraStarting) return;
+    hideLiveCameraError();
+
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+        const error = new Error(!window.isSecureContext
+            ? `Camera access is unavailable on the insecure origin ${window.location.origin}. Use localhost or HTTPS.`
+            : "navigator.mediaDevices.getUserMedia is unavailable in this browser context.");
+        error.name = !window.isSecureContext ? "SecurityError" : "TypeError";
+        cameraLastError = error;
+        cameraStartupStatus = "Camera API unavailable";
+        showLiveCameraError(cameraErrorText(error));
+        updateCameraDiagnostics();
+        return;
+    }
+
+    if (cameraPolicyStatus() === "Blocked for this page") {
+        const error = new DOMException(
+            "The document Permissions-Policy disables camera access for this page.",
+            "NotAllowedError"
+        );
+        cameraLastError = error;
+        cameraStartupStatus = "Blocked by page camera policy";
+        showLiveCameraError(cameraErrorText(error));
+        updateCameraDiagnostics();
+        return;
+    }
+
+    if (["results", "error", "analyzing"].includes(analyzerWorkspace.dataset.state) ||
+        Number.isFinite(lastLiveWorkoutDuration)) {
+        resetResultsUI();
+        setWorkspaceState("idle");
+        updateAnalysisStatus("idle");
+    }
+
+    cameraStarting = true;
+    if (startCameraButton) startCameraButton.disabled = true;
+    if (cameraFacingSelect) cameraFacingSelect.disabled = true;
+    stopLiveCameraTracks({ detach: true });
+    cameraStartupStatus = "Requesting camera";
+    cameraLastError = null;
+    updateCameraDiagnostics();
+    setText(analysisStatusElement, "Requesting camera access…");
+
+    const requestId = ++cameraRequestId;
+    let stream = null;
+    let startupStage = "permission";
+    try {
+        let acquiredStream;
+        try {
+            acquiredStream = await navigator.mediaDevices.getUserMedia(requestedCameraConstraints());
+        } catch (error) {
+            const selectedDevice = cameraFacingSelect?.value?.startsWith("device:");
+            if (error?.name !== "OverconstrainedError" && !(error?.name === "NotFoundError" && selectedDevice)) {
+                throw error;
+            }
+            // A disconnected or unsupported selected camera should fall back once to
+            // the browser's default camera. Never retry permission/device-busy errors.
+            acquiredStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+        }
+
+        if (requestId !== cameraRequestId || analyzerWorkspace?.dataset.inputMode !== "camera") {
+            acquiredStream.getTracks().forEach((track) => track.stop());
+            return;
+        }
+
+        stream = acquiredStream;
+        startupStage = "preview";
+        cameraPermissionRevision += 1;
+        cameraPermissionState = "granted";
+        cameraStartupStatus = "Camera stream connected";
+
+        liveCameraStream = stream;
+        stream.getVideoTracks().forEach((track) => {
+            track.addEventListener("ended", () => {
+                if (liveCameraStream !== stream) return;
+                if (liveWorkoutActive) {
+                    setText(liveCoachingCueElement, "The camera disconnected. Reviewing the movement captured so far.");
+                    stopLiveWorkout();
+                } else {
+                    stopLiveCameraTracks({ detach: true });
+                    showLiveCameraError("The camera disconnected. Reconnect it and start the camera again.");
+                }
+            }, { once: true });
+        });
+        video.pause();
+        video.onloadedmetadata = null;
+        video.removeAttribute("src");
+        video.srcObject = stream;
+        video.controls = false;
+        video.muted = true;
+        video.playsInline = true;
+        video.autoplay = true;
+        video.classList.add("is-live-camera");
+
+        updateCameraDiagnostics();
+
+        // Start playback immediately after attaching the stream, then wait for a
+        // decoded frame with dimensions before declaring the camera ready.
+        await Promise.all([waitForUsableCameraFrame(stream), video.play()]);
+        if (video.srcObject !== stream || !stream.active || video.videoWidth < 1 ||
+            video.videoHeight < 1 || video.paused || video.ended) {
+            throw new Error("The camera stream did not produce a playing video frame.");
+        }
+
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        syncCanvasToVideo();
+        cameraStartupStatus = "Preview ready";
+        cameraLastError = null;
+        setText(analysisStatusElement, "Camera ready · preview only");
+        setLiveTrackingStatus("Waiting");
+        setText(liveCoachingCueElement, "Position yourself in view, then start your workout.");
+        await populateCameraSelector(stream);
+        updateCameraDiagnostics();
+        refreshLiveCameraButtons();
+    } catch (error) {
+        if (requestId !== cameraRequestId) return;
+        stream?.getTracks().forEach((track) => track.stop());
+        if (liveCameraStream === stream) liveCameraStream = null;
+        video.pause();
+        video.srcObject = null;
+        video.classList.remove("is-live-camera");
+        cameraStartupStatus = startupStage === "permission" ? "Camera request failed" : "Preview failed";
+        cameraLastError = error;
+        showLiveCameraError(
+            startupStage === "permission"
+                ? cameraErrorText(error)
+                : cameraPreviewErrorText(error)
+        );
+        setText(analysisStatusElement, "Camera unavailable");
+        updateCameraDiagnostics();
+        refreshLiveCameraButtons();
+    } finally {
+        if (requestId === cameraRequestId) {
+            cameraStarting = false;
+            if (startCameraButton) startCameraButton.disabled = false;
+            if (cameraFacingSelect) cameraFacingSelect.disabled = liveWorkoutActive;
+            updateCameraDiagnostics();
+        }
+    }
+}
+
+
+async function startLiveWorkout() {
+    if (!liveCameraStream || liveWorkoutActive) return;
+    hideLiveCameraError();
+
+    if (!automaticDetectionEnabled && !manualExerciseExplicitlySelected) {
+        showLiveCameraError("Choose an exercise in the manual exercise list, or switch to automatic detection first.");
+        return;
+    }
+
+    if (!getPoseLandmarkerReady()) {
+        showLiveCameraError("The pose model is not ready. Check your internet connection, refresh the page, and try again.");
+        return;
+    }
+
+    resetAnalysisState();
+    resetSmoothing();
+    resetResultsUI();
+    setText(liveExerciseNameElement, automaticDetectionEnabled
+        ? "Auto-detect" : (EXERCISE_NAMES[getSelectedExercise()] || "Workout"));
+
+    try {
+        if (video.paused) await video.play();
+        setText(analysisStatusElement, "Preparing pose tracking");
+        if (!(await prepareLandmarkerForNewVideo())) {
+            showLiveCameraError("The pose model could not start. Refresh the page and try again.");
+            setText(analysisStatusElement, "Pose model unavailable");
+            return;
+        }
+
+        liveWorkoutStartedAt = performance.now();
+        setLiveWorkoutStartedAt(liveWorkoutStartedAt);
+        setLastLiveTimestamp(-1);
+        lastLiveDetectionFrame = 0;
+        lastLiveRepCount = 0;
+        liveWorkoutActive = true;
+        setWorkspaceState("analyzing");
+        setIsProcessingVideo(true);
+        updateAnalysisStatus("processing");
+        refreshLiveCameraButtons();
+        updateLiveTimer();
+        liveTimerInterval = window.setInterval(updateLiveTimer, 250);
+        liveDetectionInterval = window.setInterval(detectLiveRepetitions, 500);
+        startVideoProcessingLoop();
+    } catch (error) {
+        console.error("Could not start live workout:", error);
+        liveWorkoutActive = false;
+        setIsProcessingVideo(false);
+        showLiveCameraError("Live analysis could not start. Check that the camera is still connected, then retry.");
+        setText(analysisStatusElement, "Analysis could not start");
+        refreshLiveCameraButtons();
+    }
+}
+
+
+modeButtons.forEach((button) => {
+    button.addEventListener("click", () => setInputMode(button.dataset.inputModeButton));
+});
+
+startCameraButton?.addEventListener("click", startCamera);
+startWorkoutButton?.addEventListener("click", startLiveWorkout);
+stopWorkoutButton?.addEventListener("click", stopLiveWorkout);
+stopCameraButton?.addEventListener("click", clearVideo);
+video.addEventListener("formfit:pose", handleLivePose);
+
+cameraFacingSelect?.addEventListener("change", () => {
+    if (liveCameraStream && !liveWorkoutActive) startCamera();
+});
+
+video.addEventListener("loadedmetadata", () => {
+    if (analyzerWorkspace?.dataset.inputMode === "camera" && video.srcObject) {
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        syncCanvasToVideo();
+    }
+    updateCameraDiagnostics();
+});
+
+video.addEventListener("loadeddata", updateCameraDiagnostics);
+video.addEventListener("playing", updateCameraDiagnostics);
+video.addEventListener("pause", updateCameraDiagnostics);
+video.addEventListener("ended", updateCameraDiagnostics);
+video.addEventListener("error", updateCameraDiagnostics);
+
+updateCameraDiagnostics();
+void checkCameraPermissionState();
+
+document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) return;
+    if (cameraStarting) {
+        cameraRequestId += 1;
+        cameraStarting = false;
+        if (startCameraButton) startCameraButton.disabled = false;
+        if (cameraFacingSelect) cameraFacingSelect.disabled = false;
+    }
+    if (!liveCameraStream) return;
+    if (liveWorkoutActive) stopLiveWorkout();
+    stopLiveCameraTracks({ detach: true });
+    cameraStartupStatus = "Stopped while page was hidden";
+    updateCameraDiagnostics();
+});
+
+window.addEventListener("pagehide", () => {
+    cameraRequestId += 1;
+    cameraStarting = false;
+    liveWorkoutActive = false;
+    stopVideoProcessingLoop();
+    stopLiveTimers();
+    stopLiveCameraTracks({ detach: true });
+});
+
 replaceVideoButton?.addEventListener("click", () => videoInput.click());
-analyzeAnotherButton?.addEventListener("click", () => videoInput.click());
+analyzeAnotherButton?.addEventListener("click", () => {
+    if (analyzerWorkspace?.dataset.inputMode === "camera") {
+        setInputMode("upload");
+    }
+    videoInput.click();
+});
 retryVideoButton?.addEventListener("click", () => videoInput.click());
 removeVideoButton?.addEventListener("click", clearVideo);
 
@@ -3534,22 +5092,35 @@ function resetSaveButton() {
 saveWorkoutButton?.addEventListener("click", async () => {
 
     const reps = latestAnalyzedReps;
+    const exercise = getSelectedExercise();
+    const isPlank = exercise === "plank";
+    const holdSeconds = isPlank ? Number(lastPlankSummary?.validSeconds || 0) : 0;
 
-    if (!reps.length) {
+    if ((!reps.length && !isPlank) || (isPlank && holdSeconds <= 0)) {
         setText(saveStatusElement, "There is nothing to save yet.");
         return;
     }
 
-    const exercise = getSelectedExercise();
-
     const summary = {
         formScore: averageOf(reps, "formScore"),
-        repCount: reps.length,
+        repCount: isPlank ? 0 : reps.length,
         rangeOfMotion: averageOf(reps, "rangeOfMotion", "rom"),
-        tempo: averageOf(reps, "duration")
+        tempo: averageOf(reps, "duration"),
+        durationSeconds: isPlank ? holdSeconds : lastAnalysisDurationSeconds,
+        bestHoldSeconds: isPlank ? Number(lastPlankSummary?.bestSeconds || 0) : null,
+        details: {
+            ...(lastExpandedSummary?.details || {}),
+            ...(lastClassificationMetadata ? { classification: lastClassificationMetadata } : {})
+        }
     };
 
-    const exerciseName = exercise === "bicep-curl" ? "Bicep Curl" : "Squat";
+    const exerciseName = EXERCISE_NAMES[exercise] || "Workout";
+    const cameraNote = Number.isFinite(lastLiveWorkoutDuration) && analyzerWorkspace?.dataset.inputMode === "camera"
+        ? ` Live camera session ${formatDuration(lastLiveWorkoutDuration)}; video was analyzed in the browser and not recorded or uploaded.`
+        : "";
+    const plankNote = isPlank
+        ? `Plank hold: ${holdSeconds.toFixed(1)} seconds of valid alignment; best uninterrupted hold ${Number(lastPlankSummary?.bestSeconds || 0).toFixed(1)} seconds. 2D estimate only.`
+        : "";
 
     try {
 
@@ -3557,7 +5128,8 @@ saveWorkoutButton?.addEventListener("click", async () => {
 
         await createWorkout({
             ...buildWorkoutRecord({ exercise, summary, reps }),
-            title: `${exerciseName} session`,
+            title: `${exerciseName}${Number.isFinite(lastLiveWorkoutDuration) && analyzerWorkspace?.dataset.inputMode === "camera" ? " live" : ""} session`,
+            notes: `${plankNote}${plankNote && cameraNote ? " " : ""}${cameraNote}`.trim().slice(0, 400),
         });
 
         saveWorkoutButton.textContent = "Saved ✓";

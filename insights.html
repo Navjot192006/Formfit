@@ -97,6 +97,11 @@
             <div class="ins-seg" id="insSeg" role="group" aria-label="Choose an exercise">
                 <button type="button" data-ex="squat" aria-pressed="false">Squat <b id="cntSquat">0</b></button>
                 <button type="button" data-ex="bicep-curl" aria-pressed="false">Bicep curl <b id="cntCurl">0</b></button>
+                <button type="button" data-ex="push-up" aria-pressed="false">Push-Up <b>0</b></button>
+                <button type="button" data-ex="lunge" aria-pressed="false">Lunge <b>0</b></button>
+                <button type="button" data-ex="deadlift" aria-pressed="false">Deadlift <b>0</b></button>
+                <button type="button" data-ex="shoulder-press" aria-pressed="false">Shoulder Press <b>0</b></button>
+                <button type="button" data-ex="plank" aria-pressed="false">Plank <b>0</b></button>
             </div>
         </section>
 
@@ -105,6 +110,15 @@
         <div id="insContent" hidden>
 
             <p class="ins-banner" id="insBanner" hidden></p>
+
+            <section class="ins-card ins-movement-measurements" id="movementMeasurements" hidden aria-live="polite">
+                <span class="ins-label">Movement measurements</span>
+                <h2 id="movementMeasurementsTitle">Latest session</h2>
+                <p id="movementClassification" hidden></p>
+                <dl id="movementMeasurementsGrid"></dl>
+                <div id="movementRepMeasurements"></div>
+                <small>2D pose estimates from the latest saved session. These metrics do not represent a medical or safety assessment.</small>
+            </section>
 
             <!-- PROFILE + STRONGEST / FOCUS -->
             <section class="ins-top">

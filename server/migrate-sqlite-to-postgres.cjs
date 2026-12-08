@@ -9,13 +9,13 @@ const TABLES = {
     sessions: ["token_hash", "user_id", "guest_id", "created_at", "expires_at"],
     workouts: [
         "id", "user_id", "guest_id", "date", "title", "notes", "exercise", "form_score", "rep_count",
-        "range_of_motion", "tempo", "legacy_id"
+        "range_of_motion", "tempo", "duration_seconds", "best_hold_seconds", "details_json", "legacy_id"
     ],
     workout_reps: [
         "workout_id", "rep_number", "form_score", "range_of_motion", "duration", "confidence", "side",
         "depth_score", "hip_score", "torso_score", "bottom_stability_score", "knee_angle", "hip_angle",
         "torso_angle", "elbow_stability_score", "rom_score", "tempo_score", "top_angle", "bottom_angle",
-        "feedback_json"
+        "feedback_json", "metrics_json"
     ],
     video_assets: [
         "id", "user_id", "guest_id", "workout_id", "storage_key", "file_name", "content_type", "size_bytes",
@@ -84,9 +84,10 @@ async function main() {
                 role: row.role || "student"
             }));
             counts.sessions = await insertRows(connection, "sessions", TABLES.sessions, sourceRows.sessions);
-            counts.workouts = await insertRows(connection, "workouts", TABLES.workouts, sourceRows.workouts);
+            counts.workouts = await insertRows(connection, "workouts", TABLES.workouts, sourceRows.workouts,
+                (row) => ({ ...row, details_json: row.details_json || "{}" }));
             counts.workout_reps = await insertRows(connection, "workout_reps", TABLES.workout_reps, sourceRows.workout_reps,
-                (row) => ({ ...row, feedback_json: row.feedback_json || "[]" }));
+                (row) => ({ ...row, feedback_json: row.feedback_json || "[]", metrics_json: row.metrics_json || "{}" }));
             counts.video_assets = await insertRows(connection, "video_assets", TABLES.video_assets, sourceRows.video_assets);
             await connection.query("COMMIT");
         } catch (error) {

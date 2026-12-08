@@ -33,6 +33,8 @@ let currentFrame = 0;
 let totalFrames = 0;
 
 let lastVideoTime = -1;
+let lastLiveTimestamp = -1;
+let liveWorkoutStartedAt = null;
 
 let isProcessingVideo = false;
 let isVideoAnalysisComplete = false;
@@ -229,6 +231,22 @@ export function setLastVideoTime(value) {
     lastVideoTime = value;
 }
 
+export function getLastLiveTimestamp() {
+    return lastLiveTimestamp;
+}
+
+export function setLastLiveTimestamp(value) {
+    lastLiveTimestamp = value;
+}
+
+export function getLiveWorkoutStartedAt() {
+    return liveWorkoutStartedAt;
+}
+
+export function setLiveWorkoutStartedAt(value) {
+    liveWorkoutStartedAt = value;
+}
+
 
 export function getIsProcessingVideo() {
     return isProcessingVideo;
@@ -375,6 +393,8 @@ export function resetAnalysisState() {
     totalFrames = 0;
 
     lastVideoTime = -1;
+    lastLiveTimestamp = -1;
+    liveWorkoutStartedAt = null;
 
     sideViewQuality = 0;
     primarySide = null;

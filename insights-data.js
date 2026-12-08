@@ -3,7 +3,9 @@
 // Input: workouts returned by the REST API (see db.js)
 // ============================================================
 
-export const NAMES = { squat: "Squat", "bicep-curl": "Bicep curl" };
+import { EXERCISES, EXERCISE_NAMES } from "./constants.js";
+
+export const NAMES = EXERCISE_NAMES;
 
 export const METRICS = {
     squat: [
@@ -49,7 +51,12 @@ export const METRICS = {
             strong: "Your pace is smooth and controlled.",
             tip: "Count two seconds on the way up and two on the way down."
         }
-    ]
+    ],
+    "push-up": [],
+    lunge: [],
+    deadlift: [],
+    "shoulder-press": [],
+    plank: []
 };
 
 const finite = (v) => typeof v === "number" && Number.isFinite(v);
@@ -65,9 +72,10 @@ export const sessionMetric = (workout, key) =>
 const byDate = (a, b) => new Date(a.date) - new Date(b.date);
 
 export function pickDefaultExercise(all) {
-    const squats = all.filter((w) => w.exercise === "squat").length;
-    const curls = all.filter((w) => w.exercise === "bicep-curl").length;
-    return curls > squats ? "bicep-curl" : "squat";
+    return EXERCISES.reduce((best, { id }) => {
+        const count = all.filter((workout) => workout.exercise === id).length;
+        return count > best.count ? { exercise: id, count } : best;
+    }, { exercise: "squat", count: 0 }).exercise;
 }
 
 

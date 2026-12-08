@@ -10,10 +10,12 @@ import {
     setSetting,
     getCurrentUser
 } from "./db.js";
+import { EXERCISES, EXERCISE_NAMES } from "./constants.js";
+import { getClassificationSummary, getExerciseWorkoutMeasurements, getExerciseRepMeasurements } from "./exercise-metrics.js";
 
 const $ = (id) => document.getElementById(id);
 
-const NAMES = { squat: "Squat", "bicep-curl": "Bicep curl" };
+const NAMES = EXERCISE_NAMES;
 
 let all = [];
 let filter = getSetting("historyFilter", "all");
@@ -28,6 +30,11 @@ const verdictOf = (s) =>
     s >= 90 ? "Excellent" : s >= 75 ? "Good" : s >= 60 ? "Fair" : "Needs work";
 
 const isPositive = (t) => /^(good|great|excellent)\b/i.test(t);
+const fmtDuration = (seconds) => {
+    if (!Number.isFinite(seconds)) return "—";
+    const total = Math.floor(seconds);
+    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+};
 
 const tierOf = (s) => (s >= 75 ? "high" : s >= 60 ? "mid" : "low");
 
@@ -266,7 +273,7 @@ function renderList(list) {
             : `<span class="hist-delta ${diff > 0 ? "up" : Math.abs(diff) < 1.5 ? "flat" : "down"}">${diff > 0 ? "▲" : "▼"} ${Math.abs(diff).toFixed(1)} vs last</span>`;
 
         const repChips = (w.reps || [])
-            .map((r) => `<span>Rep ${esc(r.repNumber)} · ${Number.isFinite(r.formScore) ? Math.round(r.formScore) : "–"}</span>`)
+            .map((r) => `<span>Rep ${esc(r.repNumber)}${Number.isFinite(r.formScore) ? ` · ${Math.round(r.formScore)}` : ""}${r.side ? ` · ${esc(r.side)}` : ""}</span>`)
             .join("");
 
         const focus = (w.reps || [])
@@ -277,6 +284,15 @@ function renderList(list) {
 
         const metric = (label, value) =>
             `<div><span>${label}</span><strong>${value}</strong></div>`;
+        const movementMeasurements = getExerciseWorkoutMeasurements(w.exercise, w.details);
+        const classification = getClassificationSummary(w.details);
+        const movementDetails = movementMeasurements.length || classification
+            ? `<details class="hist-exercise-details"><summary>Movement measurements</summary>
+                ${classification ? `<p><b>${esc(classification.label)}:</b> ${esc(classification.note)}</p>` : ""}
+                <dl>${movementMeasurements.map(({ label, display }) => `<div><dt>${esc(label)}</dt><dd>${esc(display)}</dd></div>`).join("")}</dl>
+                ${(w.reps || []).length ? `<div class="hist-rep-measurements">${w.reps.map((rep) => `<details><summary>Rep ${esc(rep.repNumber)}</summary><dl>${getExerciseRepMeasurements(w.exercise, rep).map(({ label, display }) => `<div><dt>${esc(label)}</dt><dd>${esc(display)}</dd></div>`).join("")}</dl></details>`).join("")}</div>` : ""}
+              </details>`
+            : "";
 
         return `
         <article class="hist-card" style="--i:${index}" data-tier="${score !== null ? tierOf(score) : "high"}">
@@ -302,10 +318,11 @@ function renderList(list) {
             </div>
 
             <div class="hist-metrics">
-                ${metric("Reps", w.repCount ?? 0)}
-                ${metric("ROM", Number.isFinite(w.rangeOfMotion) ? Math.round(w.rangeOfMotion) + "°" : "—")}
-                ${metric("Tempo", Number.isFinite(w.tempo) ? w.tempo + "s" : "—")}
+                ${metric(w.exercise === "plank" ? "Valid hold" : "Reps", w.exercise === "plank" ? fmtDuration(w.durationSeconds) : (w.repCount ?? 0))}
+                ${metric(w.exercise === "plank" ? "Best hold" : "ROM", w.exercise === "plank" ? fmtDuration(w.bestHoldSeconds) : (Number.isFinite(w.rangeOfMotion) ? Math.round(w.rangeOfMotion) + "°" : "—"))}
+                ${metric(w.exercise === "plank" ? "Session time" : "Tempo", w.exercise === "plank" ? fmtDuration(w.details?.sessionSeconds) : (Number.isFinite(w.tempo) ? w.tempo + "s" : "—"))}
             </div>
+            ${movementDetails}
 
             <div class="hist-actions">
                 <button type="button" class="hist-icon-btn" data-edit="${esc(w.id)}"
@@ -442,8 +459,7 @@ mobileNav?.querySelectorAll("a").forEach((link) => {
         <div class="hist-spot" id="histSpot"></div>
         <div class="hist-seg" id="histSeg" role="group" aria-label="Filter by exercise">
             <button type="button" data-f="all" aria-pressed="false">All</button>
-            <button type="button" data-f="squat" aria-pressed="false">Squat</button>
-            <button type="button" data-f="bicep-curl" aria-pressed="false">Bicep curl</button>
+            ${EXERCISES.map(({ id, name }) => `<button type="button" data-f="${esc(id)}" aria-pressed="false">${esc(name)}</button>`).join("")}
         </div>`;
 
     intro.appendChild(side);

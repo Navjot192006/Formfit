@@ -91,6 +91,51 @@ function sampleWorkout(extra = {}) {
     };
 }
 
+test("Coach Hub returns user counts first and loads workout details only on request", async (t) => {
+    const { app, baseUrl } = await withServer(t);
+    const unauthenticated = new ApiClient(baseUrl);
+    assert.equal((await unauthenticated.send("/api/admin/users")).response.status, 401);
+
+    const teacher = new ApiClient(baseUrl);
+    const teacherSignup = await teacher.signup("coach-hub-teacher@example.test", "Coach Hub Teacher");
+    app.db.prepare("UPDATE users SET role = 'teacher' WHERE id = ?").run(teacherSignup.payload.user.id);
+
+    const student = new ApiClient(baseUrl);
+    const studentSignup = await student.signup("coach-hub-student@example.test", "Coach Hub Student");
+    await student.createWorkout(sampleWorkout());
+    await student.createWorkout(sampleWorkout({
+        title: "Second workout",
+        repCount: 2,
+        reps: [
+            { repNumber: 1, formScore: 80, feedback: ["Keep a steady tempo"] },
+            { repNumber: 2, formScore: 85, feedback: ["Good control"] }
+        ]
+    }));
+
+    assert.equal((await student.send("/api/admin/users")).response.status, 403);
+    const summary = await teacher.send("/api/admin/users");
+    assert.equal(summary.response.status, 200);
+    const target = summary.payload.users.find((user) => user.id === studentSignup.payload.user.id);
+    assert.ok(target);
+    assert.equal(target.workoutCount, 2);
+    assert.equal(target.repetitionCount, 3);
+    assert.equal(typeof target.createdAt, "string");
+    assert.equal(Object.hasOwn(target, "workouts"), false);
+    assert.equal(Object.hasOwn(target, "password_hash"), false);
+
+    const details = await teacher.send(`/api/admin/users/${encodeURIComponent(target.id)}/workouts`);
+    assert.equal(details.response.status, 200);
+    assert.equal(details.payload.workouts.length, 2);
+    assert.deepEqual(details.payload.workouts.map((workout) => workout.reps.length).sort(), [1, 2]);
+    assert.equal(details.payload.workouts.every((workout) => workout.userId === target.id), true);
+    assert.equal((await student.send(`/api/admin/users/${encodeURIComponent(target.id)}/workouts`)).response.status, 403);
+    assert.equal((await teacher.send("/api/admin/users/missing-user/workouts")).response.status, 404);
+    const unsupported = await teacher.send(`/api/admin/users/${encodeURIComponent(target.id)}/workouts`, {
+        method: "DELETE"
+    });
+    assert.equal(unsupported.response.status, 405);
+});
+
 test("workout CRUD persists summaries and normalized rep details", async (t) => {
     const { app, client } = await withServer(t);
     const created = await client.createWorkout(sampleWorkout());
@@ -124,6 +169,118 @@ test("workout CRUD persists summaries and normalized rep details", async (t) => 
     assert.equal(deleted.response.status, 204);
     const missing = await client.send("/api/workouts/" + created.payload.workout.id);
     assert.equal(missing.response.status, 404);
+});
+
+test("all seven exercise IDs are accepted and plank duration is stored without reps", async (t) => {
+    const { app, client } = await withServer(t);
+    const exercises = ["squat", "bicep-curl", "push-up", "lunge", "deadlift", "shoulder-press", "plank"];
+    for (const exercise of exercises) {
+        const body = exercise === "plank"
+            ? { exercise, repCount: 0, reps: [], durationSeconds: 42.5, bestHoldSeconds: 28.25,
+                details: { validHoldSeconds: 42.5, bestHoldSeconds: 28.25, sessionSeconds: 60, trackingInterruptions: 1, alignmentObservations: 30, alignedObservations: 27, meanBodyLineDeviation: 0.08, maxBodyLineDeviation: 0.17, meanTrackingConfidence: 92 },
+                notes: "Estimated alignment recorded." }
+            : {
+                exercise, repCount: 1,
+                details: exercise === "push-up" ? { completedReps: 1, meanElbowAngleRange: 75, meanBodyLineDeviation: 0.08, meanTrackingConfidence: 93, sessionSeconds: 20 }
+                    : exercise === "lunge" ? { leftReps: 1, rightReps: 0, meanFrontKneeAngle: 100, meanHipAngle: 105, meanTrackingConfidence: 91, sessionSeconds: 20 }
+                        : exercise === "deadlift" ? { completedReps: 1, meanHipAngleRange: 50, meanKneeAngleRange: 25, meanTorsoInclinationChange: 34, meanLiftingDuration: 1.4, meanLoweringDuration: 1.2, meanPauseDuration: 0.25, meanTrackingConfidence: 92, cameraViewStatus: "side-profile-likely" }
+                            : exercise === "shoulder-press" ? { completedReps: 1, meanLeftTopElbowAngle: 165, meanRightTopElbowAngle: 160, meanArmElevationDifference: 5, meanPressingDuration: 1.1, meanLoweringDuration: 1.3, meanTrackingConfidence: 90 }
+                                : {},
+                reps: [{ repNumber: 1, duration: 1.2, side: "left", topAngle: 170, bottomAngle: 100,
+                    feedback: ["Complete movement cycle"],
+                    metrics: exercise === "push-up" ? { topElbowAngle: 170, bottomElbowAngle: 95, bottomShoulderAngle: 80, elbowAngleRange: 75, meanBodyLineDeviation: 0.08, maxBodyLineDeviation: 0.12, descentDurationSeconds: 0.8, ascentDurationSeconds: 0.7, trackingConfidence: 93 }
+                        : exercise === "lunge" ? { frontKneeAngleAtStart: 165, frontKneeAngleAtBottom: 100, rearKneeAngleAtBottom: 140, hipAngleMinimum: 100, hipAngleMaximum: 160, torsoInclinationAtStart: 20, torsoInclinationAtBottom: 24, torsoInclinationChange: 4, descentDurationSeconds: 0.8, ascentDurationSeconds: 0.9, trackingConfidence: 91 }
+                            : exercise === "deadlift" ? { startHipAngle: 120, lockoutHipAngle: 165, minimumHipAngle: 120, maximumHipAngle: 165, startKneeAngle: 145, minimumKneeAngle: 140, maximumKneeAngle: 175, torsoInclinationAtStart: 45, torsoInclinationAtLockout: 10, torsoInclinationChange: 35, liftingDurationSeconds: 1.4, loweringDurationSeconds: 1.2, pauseDurationSeconds: 0.25, trackingConfidence: 92 }
+                                : exercise === "shoulder-press" ? { leftBottomElbowAngle: 110, rightBottomElbowAngle: 112, leftTopElbowAngle: 165, rightTopElbowAngle: 160, leftShoulderAngleAtTop: 150, rightShoulderAngleAtTop: 148, leftArmElevationMax: 65, rightArmElevationMax: 60, topElbowAngleDifference: 5, armElevationDifference: 5, pressingDurationSeconds: 1.1, loweringDurationSeconds: 1.3, trackingConfidence: 90 }
+                                    : {}
+                }]
+            };
+        const created = await client.createWorkout(body);
+        assert.equal(created.response.status, 201, `${exercise} should be accepted`);
+        assert.equal(created.payload.workout.exercise, exercise);
+        if (exercise === "push-up") {
+            assert.equal(created.payload.workout.reps[0].topAngle, 170);
+            assert.equal(created.payload.workout.reps[0].bottomAngle, 100);
+            assert.equal(created.payload.workout.details.meanElbowAngleRange, 75);
+            assert.equal(created.payload.workout.reps[0].metrics.bottomElbowAngle, 95);
+        }
+        if (exercise === "lunge") {
+            assert.equal(created.payload.workout.details.leftReps, 1);
+            assert.equal(created.payload.workout.reps[0].metrics.frontKneeAngleAtBottom, 100);
+        }
+        if (exercise === "deadlift") {
+            assert.equal(created.payload.workout.details.meanLiftingDuration, 1.4);
+            assert.equal(created.payload.workout.details.meanPauseDuration, 0.25);
+            assert.equal(created.payload.workout.details.cameraViewStatus, "side-profile-likely");
+            assert.equal(created.payload.workout.reps[0].metrics.torsoInclinationChange, 35);
+            assert.equal(created.payload.workout.reps[0].metrics.minimumKneeAngle, 140);
+            assert.equal(created.payload.workout.reps[0].metrics.pauseDurationSeconds, 0.25);
+        }
+        if (exercise === "shoulder-press") {
+            assert.equal(created.payload.workout.details.meanArmElevationDifference, 5);
+            assert.equal(created.payload.workout.reps[0].metrics.rightTopElbowAngle, 160);
+        }
+        if (exercise === "plank") {
+            assert.equal(created.payload.workout.repCount, 0);
+            assert.equal(created.payload.workout.reps.length, 0);
+            assert.equal(created.payload.workout.durationSeconds, 42.5);
+            assert.equal(created.payload.workout.bestHoldSeconds, 28.25);
+            assert.equal(created.payload.workout.details.sessionSeconds, 60);
+            assert.equal(created.payload.workout.details.alignmentObservations, 30);
+            assert.equal(app.db.prepare("SELECT duration_seconds, best_hold_seconds FROM workouts WHERE id = ?")
+                .get(created.payload.workout.id).duration_seconds, 42.5);
+        }
+    }
+    const invalidPlank = await client.createWorkout({
+        exercise: "plank", repCount: 1, reps: [{ repNumber: 1 }], durationSeconds: 3
+    });
+    assert.equal(invalidPlank.response.status, 400);
+    const invalidBest = await client.createWorkout({
+        exercise: "plank", repCount: 0, reps: [], durationSeconds: 3, bestHoldSeconds: 4
+    });
+    assert.equal(invalidBest.response.status, 400);
+    const unknownRepMeasurement = await client.createWorkout({
+        exercise: "push-up", repCount: 1, reps: [{ repNumber: 1, metrics: { inventedScore: 93 } }]
+    });
+    assert.equal(unknownRepMeasurement.response.status, 400);
+    const unknownWorkoutMeasurement = await client.createWorkout({
+        exercise: "deadlift", repCount: 0, reps: [], details: { injuryRisk: 0 }
+    });
+    assert.equal(unknownWorkoutMeasurement.response.status, 400);
+    const invalidViewStatus = await client.createWorkout({
+        exercise: "deadlift", repCount: 0, reps: [], details: { cameraViewStatus: "perfect-view" }
+    });
+    assert.equal(invalidViewStatus.response.status, 400);
+    const nonDeadliftViewStatus = await client.createWorkout({
+        exercise: "squat", repCount: 0, reps: [], details: { cameraViewStatus: "side-profile-likely" }
+    });
+    assert.equal(nonDeadliftViewStatus.response.status, 400);
+});
+
+test("experimental classifier metadata is saved only as an uncalibrated confirmed choice", async (t) => {
+    const { client } = await withServer(t);
+    const metadata = {
+        status: "candidate-needs-confirmation",
+        method: "temporal-pose-rules-v1",
+        predictedExercise: "squat",
+        confirmedExercise: "squat",
+        confidence: null,
+        calibrated: false,
+        manuallyCorrected: false
+    };
+    const saved = await client.createWorkout(sampleWorkout({ details: { classification: metadata } }));
+    assert.equal(saved.response.status, 201);
+    assert.deepEqual(saved.payload.workout.details.classification, metadata);
+
+    const unsupportedConfidence = await client.createWorkout(sampleWorkout({
+        details: { classification: { ...metadata, confidence: 0.91 } }
+    }));
+    assert.equal(unsupportedConfidence.response.status, 400);
+
+    const mismatchedChoice = await client.createWorkout(sampleWorkout({
+        details: { classification: { ...metadata, confirmedExercise: "deadlift" } }
+    }));
+    assert.equal(mismatchedChoice.response.status, 400);
 });
 
 test("guest workouts become account workouts at signup", async (t) => {
@@ -206,6 +363,18 @@ test("server validation rejects malformed data and keeps SQL-like text as data",
     const wrongMethod = await client.send("/api/workouts", { method: "PATCH", body: {} });
     assert.equal(wrongMethod.response.status, 405);
     assert.equal(wrongMethod.response.headers.get("allow"), "GET, POST, DELETE");
+});
+
+test("static app allows its own live camera and disables microphone access", async (t) => {
+    const { client } = await withServer(t);
+    const page = await client.send("/");
+
+    assert.equal(page.response.status, 200);
+    assert.equal(
+        page.response.headers.get("permissions-policy"),
+        "camera=(self), microphone=(), geolocation=()"
+    );
+    assert.equal(page.response.headers.get("cache-control"), "no-store");
 });
 
 test("auth rejects invalid credentials, protects profile routes, and deletes account data", async (t) => {

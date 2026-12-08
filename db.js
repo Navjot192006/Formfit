@@ -302,6 +302,11 @@ export async function getTeacherUsers() {
     return result.users;
 }
 
+export async function getTeacherUserWorkouts(id) {
+    const result = await request("/admin/users/" + encodeURIComponent(id) + "/workouts");
+    return result.workouts;
+}
+
 export async function updateTeacherUser(id, changes) {
     const result = await request("/admin/users/" + encodeURIComponent(id), {
         method: "PATCH",
@@ -347,6 +352,9 @@ export function buildWorkoutRecord({ exercise = "squat", summary = {}, reps = []
         repCount: Number.isFinite(summary.repCount) ? summary.repCount : reps.length,
         rangeOfMotion: round(summary.rangeOfMotion),
         tempo: round(summary.tempo),
+        durationSeconds: round(summary.durationSeconds, 2),
+        bestHoldSeconds: round(summary.bestHoldSeconds, 2),
+        details: summary.details && typeof summary.details === "object" ? summary.details : {},
         reps: reps.map(r => {
             const conf =
                 Number.isFinite(r.overallConfidence) ? r.overallConfidence
@@ -366,8 +374,8 @@ export function buildWorkoutRecord({ exercise = "squat", summary = {}, reps = []
                 hipScore: round(r.hipScore),
                 torsoScore: round(r.torsoScore ?? r.torso?.score),
                 bottomStabilityScore: round(r.bottomStabilityScore),
-                kneeAngle: round(r.primaryKneeAngle),
-                hipAngle: round(r.primaryHipAngle),
+                kneeAngle: round(r.primaryKneeAngle ?? r.kneeAngle),
+                hipAngle: round(r.primaryHipAngle ?? r.hipAngle),
                 torsoAngle: round(r.torsoAngle),
 
                 elbowStabilityScore: round(r.elbowStability?.score),
@@ -376,7 +384,8 @@ export function buildWorkoutRecord({ exercise = "squat", summary = {}, reps = []
                 topAngle: round(r.topAngle ?? r.topElbowAngle),
                 bottomAngle: round(r.bottomAngle ?? r.bottomElbowAngle),
 
-                feedback: Array.isArray(r.feedback) ? r.feedback : []
+                feedback: Array.isArray(r.feedback) ? r.feedback : [],
+                metrics: r.metrics && typeof r.metrics === "object" ? r.metrics : {}
             };
         })
     };

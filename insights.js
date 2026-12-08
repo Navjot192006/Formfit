@@ -3,9 +3,11 @@
 // ============================================================
 
 import { getWorkouts, getSetting, setSetting, getCurrentUser } from "./db.js";
+import { getClassificationSummary, getExerciseWorkoutMeasurements, getExerciseRepMeasurements } from "./exercise-metrics.js";
 
 import {
     NAMES,
+    METRICS,
     analyze,
     heatmap,
     coachText,
@@ -15,6 +17,8 @@ import {
 } from "./insights-data.js";
 
 const $ = (id) => document.getElementById(id);
+const esc = (value) => String(value ?? "").replace(/[&<>\"']/g, (char) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '\"': "&quot;", "'": "&#39;" }[char]));
 
 let all = [];
 let exercise = "squat";
@@ -74,8 +78,11 @@ async function init() {
         return;
     }
 
-    $("cntSquat").textContent = all.filter((w) => w.exercise === "squat").length;
-    $("cntCurl").textContent = all.filter((w) => w.exercise === "bicep-curl").length;
+    document.querySelectorAll("#insSeg [data-ex]").forEach((button) => {
+        const count = all.filter((workout) => workout.exercise === button.dataset.ex).length;
+        const badge = button.querySelector("b");
+        if (badge) badge.textContent = String(count);
+    });
 
     const user = getCurrentUser();
 
@@ -112,6 +119,7 @@ function render() {
     $("insSeg").hidden = all.length === 0;
 
     const info = analyze(all, exercise);
+    renderMovementMeasurements(info?.list || []);
 
     if (!info) {
 
@@ -141,9 +149,11 @@ function render() {
 
     const banner = $("insBanner");
 
-    banner.hidden = n >= 3;
-    banner.textContent =
-        `Based on ${n} ${NAMES[exercise].toLowerCase()} ${n === 1 ? "session" : "sessions"} so far. Save a few more for stronger insights.`;
+    const scoredExercise = Boolean(METRICS[exercise]?.length);
+    banner.hidden = scoredExercise && n >= 3;
+    banner.textContent = scoredExercise
+        ? `Based on ${n} ${NAMES[exercise].toLowerCase()} ${n === 1 ? "session" : "sessions"} so far. Save a few more for stronger insights.`
+        : `${n} ${NAMES[exercise].toLowerCase()} ${n === 1 ? "session" : "sessions"} recorded. This exercise currently shows movement and duration tracking; no form score is generated.`;
 
     renderScore(info);
     renderRadar(info);
@@ -154,6 +164,34 @@ function render() {
     $("coachText").textContent = coachText(info, heat, exercise);
 
     renderReport(info, heat);
+}
+
+function renderMovementMeasurements(workouts) {
+    const panel = $("movementMeasurements");
+    const grid = $("movementMeasurementsGrid");
+    const reps = $("movementRepMeasurements");
+    const classificationElement = $("movementClassification");
+    if (!panel || !grid || !reps) return;
+    const latest = workouts.at(-1);
+    const measurements = latest ? getExerciseWorkoutMeasurements(exercise, latest.details) : [];
+    const classification = latest ? getClassificationSummary(latest.details) : null;
+    panel.hidden = !measurements.length && !classification;
+    if (!measurements.length && !classification) {
+        grid.innerHTML = "";
+        reps.innerHTML = "";
+        if (classificationElement) { classificationElement.hidden = true; classificationElement.textContent = ""; }
+        return;
+    }
+    $("movementMeasurementsTitle").textContent = `${NAMES[exercise]} · ${new Date(latest.date).toLocaleDateString()}`;
+    if (classificationElement) {
+        classificationElement.hidden = !classification;
+        classificationElement.textContent = classification ? `${classification.label}: ${classification.note}` : "";
+    }
+    grid.innerHTML = measurements.map(({ label, display }) => `<div><dt>${esc(label)}</dt><dd>${esc(display)}</dd></div>`).join("");
+    reps.innerHTML = (latest.reps || []).map((rep) => {
+        const values = getExerciseRepMeasurements(exercise, rep);
+        return `<details><summary>Rep ${esc(rep.repNumber)} measurements</summary><dl>${values.map(({ label, display }) => `<div><dt>${esc(label)}</dt><dd>${esc(display)}</dd></div>`).join("")}</dl></details>`;
+    }).join("");
 }
 
 

@@ -249,8 +249,7 @@
                 </div>
 
                 <p class="section-description">
-                    Choose an exercise, upload your video,
-                    and let FormFit understand your movement.
+                    Upload a workout and let FormFit look for a movement pattern, or choose an exercise yourself.
                 </p>
 
             </div>
@@ -260,20 +259,19 @@
 
                 <div class="selector-heading">
                     <div class="selector-eyebrow">
-                        <span>01</span><span>/</span><strong>EXERCISE SELECTION</strong>
+                        <span>01</span><span>/</span><strong>AI MOVEMENT RECOGNITION</strong>
                     </div>
 
                     <div class="selector-title-row">
                         <h2>
-                            Choose Your Movement
+                            Let FormFit Look First
                             <br>
                             <em>Let FormFit Analyze It.</em>
                         </h2>
 
                         <div class="selector-intro">
                             <p>
-                                Select an exercise, upload your video, and get detailed AI
-                                analysis of your form, angles and movement patterns.
+                                Start with automatic movement recognition, then confirm the result. You can always choose an exercise manually.
                             </p>
 
                             <div class="selector-features">
@@ -310,11 +308,28 @@
                 </div>
 
 
-                <div class="exercise-grid" role="group" aria-label="Choose an exercise to analyze">
+                <div class="automatic-analysis-start" id="automaticAnalysisStart">
+                    <div>
+                        <span class="ws-label">DEFAULT · EXPERIMENTAL RECOGNITION</span>
+                        <h3>Upload one workout video</h3>
+                        <p>FormFit samples pose landmarks over time and suggests a movement pattern. You confirm it before analysis begins; no confidence percentage is claimed.</p>
+                    </div>
+                    <div class="automatic-analysis-actions">
+                        <button type="button" class="button button-primary" id="startAiAnalysisBtn">Start AI Analysis</button>
+                        <button type="button" class="button button-secondary" id="chooseManualExerciseBtn">Choose manually</button>
+                    </div>
+                </div>
+
+                <div class="manual-exercise-heading" id="manualExerciseHeading" hidden>
+                    <div><strong>Manual exercise selection</strong><p>Use this if recognition is unclear or you already know the movement.</p></div>
+                    <button type="button" class="button button-secondary" id="useAutomaticDetectionBtn">Use automatic detection</button>
+                </div>
+
+                <div class="exercise-grid" id="exerciseGrid" role="group" aria-label="Choose an exercise to analyze" hidden>
 
                     <!-- SQUAT -->
-                    <button type="button" class="exercise-card squat-card is-selected" data-exercise="squat"
-                        aria-pressed="true">
+                    <button type="button" class="exercise-card squat-card" data-exercise="squat"
+                        aria-pressed="false">
 
                         <div class="exercise-bg"></div>
 
@@ -414,78 +429,70 @@
                         </div>
                     </button>
 
+                    <button type="button" class="exercise-card push-up-card" data-exercise="push-up" aria-pressed="false">
+                        <div class="exercise-bg"></div>
+                        <img class="exercise-athlete" src="assets/pushup-athlete.png" alt="Push-up exercise">
+                        <div class="exercise-card-top"><span class="exercise-status exercise-status-beta" title="Beta: waiting for real-video validation"><span></span>BETA</span><span class="exercise-number">03</span></div>
+                        <div class="exercise-content"><h3>Push-Up</h3><span class="exercise-category">Upper Body</span>
+                            <p class="exercise-description">Track complete push-up cycles and estimate body-line alignment from a side view.</p>
+                            <div class="analysis-features"><span>Elbow<br>movement</span><span>Body<br>alignment</span><span>Full<br>cycles</span></div>
+                            <div class="exercise-action"><span>Analyze Push-Up</span><span class="exercise-arrow">→</span></div>
+                        </div>
+                    </button>
+
+                    <button type="button" class="exercise-card lunge-card" data-exercise="lunge" aria-pressed="false">
+                        <div class="exercise-bg"></div>
+                        <img class="exercise-athlete" src="assets/lunge-athlete.png" alt="Lunge exercise">
+                        <div class="exercise-card-top"><span class="exercise-status exercise-status-beta" title="Beta: waiting for real-video validation"><span></span>BETA</span><span class="exercise-number">04</span></div>
+                        <div class="exercise-content"><h3>Lunge</h3><span class="exercise-category">Lower Body</span>
+                            <p class="exercise-description">Count full left and right lunges using visible knee movement and return to standing.</p>
+                            <div class="analysis-features"><span>Knee<br>angle</span><span>Left/right<br>side</span><span>Complete<br>return</span></div>
+                            <div class="exercise-action"><span>Analyze Lunge</span><span class="exercise-arrow">→</span></div>
+                        </div>
+                    </button>
+
+                    <button type="button" class="exercise-card deadlift-card" data-exercise="deadlift" aria-pressed="false">
+                        <div class="exercise-bg"></div>
+                        <img class="exercise-athlete" src="assets/deadlift-athlete.png" alt="Deadlift exercise">
+                        <div class="exercise-card-top"><span class="exercise-status exercise-status-beta" title="Beta: waiting for real-video validation"><span></span>BETA</span><span class="exercise-number">05</span></div>
+                        <div class="exercise-content"><h3>Deadlift</h3><span class="exercise-category">Lower Body</span>
+                            <p class="exercise-description">Estimate a hinge-to-lockout-to-hinge cycle from a clear side view.</p>
+                            <div class="analysis-features"><span>Hip<br>hinge</span><span>Lockout<br>phase</span><span>Controlled<br>return</span></div>
+                            <div class="exercise-action"><span>Analyze Deadlift</span><span class="exercise-arrow">→</span></div>
+                        </div>
+                    </button>
+
+                    <button type="button" class="exercise-card shoulder-press-card" data-exercise="shoulder-press" aria-pressed="false">
+                        <div class="exercise-bg"></div>
+                        <img class="exercise-athlete" src="assets/shoulder-press-athlete.png" alt="Shoulder press exercise">
+                        <div class="exercise-card-top"><span class="exercise-status exercise-status-beta" title="Beta: waiting for real-video validation"><span></span>BETA</span><span class="exercise-number">06</span></div>
+                        <div class="exercise-content"><h3>Shoulder Press</h3><span class="exercise-category">Upper Body</span>
+                            <p class="exercise-description">Track elbow extension overhead and a complete controlled return.</p>
+                            <div class="analysis-features"><span>Elbow<br>angle</span><span>Overhead<br>reach</span><span>Full<br>cycles</span></div>
+                            <div class="exercise-action"><span>Analyze Press</span><span class="exercise-arrow">→</span></div>
+                        </div>
+                    </button>
+
+                    <button type="button" class="exercise-card plank-card" data-exercise="plank" aria-pressed="false">
+                        <div class="exercise-bg"></div>
+                        <img class="exercise-athlete" src="assets/plank-athlete.png" alt="Plank exercise">
+                        <div class="exercise-card-top"><span class="exercise-status exercise-status-beta" title="Beta: waiting for real-video validation"><span></span>BETA</span><span class="exercise-number">07</span></div>
+                        <div class="exercise-content"><h3>Plank</h3><span class="exercise-category">Core</span>
+                            <p class="exercise-description">Time valid holds while estimating shoulder-to-hip-to-ankle alignment.</p>
+                            <div class="analysis-features"><span>Hold<br>duration</span><span>Body<br>line</span><span>Tracking<br>quality</span></div>
+                            <div class="exercise-action"><span>Analyze Plank</span><span class="exercise-arrow">→</span></div>
+                        </div>
+                    </button>
+
                 </div>
 
-
-                <!-- MORE EXERCISES -->
-                <div class="more-exercises">
-
-                    <div class="more-exercises-heading">
-                        <h3>More Exercises</h3>
-                        <p>We are constantly adding new exercises. Stay tuned!</p>
-                    </div>
-
-                    <div class="coming-soon-grid">
-
-                        <div class="coming-soon-card">
-                            <span class="coming-soon-badge">Coming Soon</span>
-                            <div class="coming-soon-text">
-                                <h4>Push-Up</h4>
-                                <span class="coming-soon-category">Upper Body</span>
-                            </div>
-                            <img src="assets/pushup-athlete.png" alt="">
-                            <b class="coming-soon-arrow">→</b>
-                        </div>
-
-                        <div class="coming-soon-card">
-                            <span class="coming-soon-badge">Coming Soon</span>
-                            <div class="coming-soon-text">
-                                <h4>Lunge</h4>
-                                <span class="coming-soon-category">Lower Body</span>
-                            </div>
-                            <img src="assets/lunge-athlete.png" alt="">
-                            <b class="coming-soon-arrow">→</b>
-                        </div>
-
-                        <div class="coming-soon-card">
-                            <span class="coming-soon-badge">Coming Soon</span>
-                            <div class="coming-soon-text">
-                                <h4>Deadlift</h4>
-                                <span class="coming-soon-category">Lower Body</span>
-                            </div>
-                            <img src="assets/deadlift-athlete.png" alt="">
-                            <b class="coming-soon-arrow">→</b>
-                        </div>
-
-                        <div class="coming-soon-card">
-                            <span class="coming-soon-badge">Coming Soon</span>
-                            <div class="coming-soon-text">
-                                <h4>Shoulder Press</h4>
-                                <span class="coming-soon-category">Upper Body</span>
-                            </div>
-                            <img src="assets/shoulder-press-athlete.png" alt="">
-                            <b class="coming-soon-arrow">→</b>
-                        </div>
-
-                        <div class="coming-soon-card">
-                            <span class="coming-soon-badge">Coming Soon</span>
-                            <div class="coming-soon-text">
-                                <h4>Plank</h4>
-                                <span class="coming-soon-category">Core</span>
-                            </div>
-                            <img src="assets/plank-athlete.png" alt="">
-                            <b class="coming-soon-arrow">→</b>
-                        </div>
-
-                    </div>
-                </div>
+                <aside class="exercise-readiness" id="exerciseReadiness" aria-live="polite" hidden></aside>
 
             </section>
 
-
             <!-- UPLOAD WORKSPACE -->
 
-            <div class="analyzer-workspace" id="analyzerWorkspace" data-state="idle">
+            <div class="analyzer-workspace" id="analyzerWorkspace" data-state="idle" data-input-mode="upload">
 
                 <!-- REQUIRED BY EXISTING SCRIPT (kept outside the dropzone on purpose) -->
                 <input type="file" id="videoInput" accept="video/*" hidden>
@@ -499,18 +506,28 @@
 
                         <h3 class="ws-title" id="wsTitle">Show us your <em>movement.</em></h3>
 
-                        <p class="ws-sub" id="wsSub">
-                            Record from a clear side view for the most reliable analysis.
-                        </p>
+                        <p class="ws-sub" id="wsSub">Upload one exercise video. FormFit will review the pose sequence, then ask you to confirm or correct its suggestion.</p>
                     </div>
 
                     <div class="ws-chip-row">
                         <span id="selectedExerciseLabel" class="selected-exercise-label">
-                            Squat selected
+                            AI detection selected
                         </span>
                         <a href="#analyzer" class="ws-change">Change</a>
                     </div>
 
+                </div>
+
+
+                <div class="ws-mode-switch" role="group" aria-label="Choose analysis mode">
+                    <button type="button" class="ws-mode-button is-active" data-input-mode-button="upload"
+                        aria-pressed="true">
+                        Upload Video
+                    </button>
+                    <button type="button" class="ws-mode-button" data-input-mode-button="camera"
+                        aria-pressed="false">
+                        Live Camera
+                    </button>
                 </div>
 
 
@@ -592,6 +609,32 @@
                 </div>
 
 
+                <section class="exercise-recognition-panel" id="exerciseRecognitionPanel" hidden aria-live="polite">
+                    <span class="ws-label">EXPERIMENTAL EXERCISE RECOGNITION</span>
+                    <h3 id="exerciseRecognitionTitle">Reviewing movement patterns</h3>
+                    <p id="exerciseRecognitionMessage"></p>
+                    <ul id="exerciseRecognitionCandidates" class="recognition-candidates"></ul>
+                    <div class="recognition-actions">
+                        <button type="button" class="button button-primary" id="confirmDetectedExerciseBtn" hidden>Confirm suggestion</button>
+                        <label class="recognition-correction" for="correctExerciseSelect">
+                            <span>Choose or correct the exercise</span>
+                            <select id="correctExerciseSelect">
+                                <option value="">Select an exercise</option>
+                                <option value="squat">Squat</option>
+                                <option value="bicep-curl">Bicep Curl</option>
+                                <option value="push-up">Push-Up</option>
+                                <option value="lunge">Lunge</option>
+                                <option value="deadlift">Deadlift</option>
+                                <option value="shoulder-press">Shoulder Press</option>
+                                <option value="plank">Plank</option>
+                            </select>
+                        </label>
+                        <button type="button" class="button button-secondary" id="analyzeCorrectedExerciseBtn">Analyze selected exercise</button>
+                    </div>
+                    <p class="recognition-disclaimer">This explainable prototype is untrained and unvalidated. A candidate is not a probability. Your choice controls which analyzer runs.</p>
+                </section>
+
+
                 <div class="ws-analysis">
 
                     <!-- ---------- LEFT: VIDEO ---------- -->
@@ -627,6 +670,53 @@
 
                         <div class="ws-progress" aria-hidden="true"><span></span></div>
 
+                        <section class="live-camera-controls" aria-label="Live camera controls">
+                            <div class="live-camera-options">
+                                <label for="cameraFacingSelect">Camera view</label>
+                                <select id="cameraFacingSelect">
+                                    <option value="user">Front camera</option>
+                                    <option value="environment">Rear camera</option>
+                                </select>
+                            </div>
+                            <p class="live-camera-privacy">
+                                Your camera is used only for real-time exercise analysis. Your video is processed in your
+                                browser and is not recorded or uploaded.
+                            </p>
+                            <p class="live-camera-error" id="liveCameraError" role="alert" hidden></p>
+                            <details class="live-camera-diagnostics">
+                                <summary>Camera diagnostics</summary>
+                                <dl class="camera-diagnostics-grid">
+                                    <div><dt>Page origin</dt><dd id="cameraDiagOrigin">Checking</dd></div>
+                                    <div><dt>Secure context</dt><dd id="cameraDiagSecure">Checking</dd></div>
+                                    <div><dt>Camera API</dt><dd id="cameraDiagApi">Checking</dd></div>
+                                    <div><dt>Page camera policy</dt><dd id="cameraDiagPolicy">Checking</dd></div>
+                                    <div><dt>Browser permission</dt><dd id="cameraDiagPermission">Checking</dd></div>
+                                    <div><dt>Available cameras</dt><dd id="cameraDiagCount">Not checked</dd></div>
+                                    <div><dt>Selected camera</dt><dd id="cameraDiagSelected">Automatic</dd></div>
+                                    <div><dt>Stream</dt><dd id="cameraDiagStream">Not started</dd></div>
+                                    <div><dt>Video playback</dt><dd id="cameraDiagPlayback">Not started</dd></div>
+                                    <div><dt>Video dimensions</dt><dd id="cameraDiagDimensions">—</dd></div>
+                                    <div><dt>Pose model</dt><dd id="cameraDiagModel">Checking</dd></div>
+                                    <div><dt>Live tracking</dt><dd id="cameraDiagTracking">Waiting</dd></div>
+                                    <div class="camera-diagnostics-error"><dt>Last camera error</dt><dd id="cameraDiagError">None</dd></div>
+                                </dl>
+                            </details>
+                            <div class="live-camera-actions">
+                                <button type="button" class="button button-primary" id="startCameraBtn">
+                                    Start Camera
+                                </button>
+                                <button type="button" class="button button-primary" id="startWorkoutBtn" hidden>
+                                    Start Workout
+                                </button>
+                                <button type="button" class="button button-secondary" id="stopWorkoutBtn" hidden>
+                                    Stop Workout
+                                </button>
+                                <button type="button" class="button button-secondary" id="stopCameraBtn" hidden>
+                                    Stop Camera
+                                </button>
+                            </div>
+                        </section>
+
                     </div>
 
 
@@ -634,8 +724,40 @@
 
                     <div class="ws-results">
 
+                        <section class="live-metrics-panel" id="liveMetricsPanel" aria-label="Live workout metrics">
+                            <span class="ws-label">Live session</span>
+                            <h4 id="liveExerciseName">Squat</h4>
+                            <div class="live-metric-grid">
+                                <div class="live-metric">
+                                    <span id="liveRepLabel">Repetitions</span>
+                                    <strong id="liveRepCount">0</strong>
+                                </div>
+                                <div class="live-metric">
+                                    <span id="liveAngleLabel">Knee angle</span>
+                                    <strong id="liveJointAngle">—</strong>
+                                </div>
+                                <div class="live-metric">
+                                    <span>Workout time</span>
+                                    <strong id="liveWorkoutTimer">0:00</strong>
+                                </div>
+                                <div class="live-metric" id="liveBestHoldMetric" hidden>
+                                    <span>Best hold</span>
+                                    <strong id="liveBestHold">0:00</strong>
+                                </div>
+                                <div class="live-metric">
+                                    <span>Tracking</span>
+                                    <strong id="liveTrackingStatus">Waiting</strong>
+                                </div>
+                            </div>
+                            <p class="live-coaching-cue" id="liveCoachingCue">
+                                Start the camera, position yourself in view, then begin your workout.
+                            </p>
+                        </section>
+
                         <!-- ================= REPORT (scanning + results) ================= -->
                         <div class="rs-report">
+
+                            <section class="classifier-report" id="classificationReport" hidden aria-live="polite"></section>
 
                             <!-- Hero score -->
                             <section class="rs-hero">
@@ -653,7 +775,7 @@
                                     </svg>
                                     <div class="rs-ring-center">
                                         <strong id="formScore">—</strong>
-                                        <span>out of 100</span>
+                                        <span id="formScoreScale">out of 100</span>
                                     </div>
                                 </div>
 
@@ -677,7 +799,7 @@
                                                     d="M17 2l4 4-4 4M3 11V9a3 3 0 013-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 01-3 3H3" />
                                             </svg>
                                         </span>
-                                        <span class="ws-label">Reps</span>
+                                    <span class="ws-label" id="repCountLabel">Reps</span>
                                     </div>
                                     <strong id="repCount">0</strong>
                                     <div class="rs-dots" id="repDots"></div>
@@ -713,29 +835,12 @@
 
                             </div>
 
-                            <div class="rs-stats">
-                                <div class="rs-stat">
-                                    <div class="rs-stat-top">
-                                        <span class="ws-label">Elbow stability</span>
-                                    </div>
-                                    <strong id="elbowStability">—</strong>
-                                    <small>average per rep</small>
-                                </div>
-                                <div class="rs-stat">
-                                    <div class="rs-stat-top">
-                                        <span class="ws-label">Torso stability</span>
-                                    </div>
-                                    <strong id="torsoStability">—</strong>
-                                    <small>average per rep</small>
-                                </div>
-                                <div class="rs-stat">
-                                    <div class="rs-stat-top">
-                                        <span class="ws-label">Tracking confidence</span>
-                                    </div>
-                                    <strong id="analysisConfidence">—</strong>
-                                    <small>average per rep</small>
-                                </div>
-                            </div>
+                            <div class="rs-stats rs-stats--scores" id="exerciseScoreStats"
+                                aria-label="Average exercise form scores" aria-live="polite" hidden></div>
+
+                            <section class="rs-card plank-summary" id="plankSummary" hidden aria-live="polite"></section>
+
+                            <section class="rs-card exercise-summary" id="exerciseSummary" hidden aria-live="polite"></section>
 
                             <!-- Rep by rep -->
                             <section class="rs-card rs-reps" aria-label="Rep by rep breakdown">
@@ -788,6 +893,7 @@
                                     <button type="button" class="button button-primary" id="analyzeAnotherBtn">
                                         Analyze another video <span>→</span>
                                     </button>
+                                    <button type="button" class="button button-secondary" id="exportLabeledPoseBtn" hidden>Export labeled pose sample</button>
                                 </div>
                             </div>
 
@@ -1270,7 +1376,7 @@
          APPLICATION SCRIPT
     ========================================================== -->
     <script type="module" src="nav-auth.js"></script>
-    <script type="module" src="script.js"></script>
+    <script type="module" src="script.js?v=live-camera-policy-fix-20261130"></script>
 
 
 </body>

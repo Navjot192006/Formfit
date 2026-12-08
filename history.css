@@ -1055,3 +1055,14 @@
 .hist-insights-link:hover span {
     transform: translateX(4px);
 }
+
+.hist-exercise-details { grid-column: 2 / -1; color: var(--navy); }
+.hist-exercise-details > summary, .hist-rep-measurements summary { padding: 10px 0; color: var(--green); font-size: 13px; font-weight: 800; cursor: pointer; }
+.hist-exercise-details dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin: 0; }
+.hist-exercise-details dl > div { min-width: 0; padding: 10px; border-radius: 10px; background: #f5f8f6; }
+.hist-exercise-details dt { color: var(--text-muted); font-size: 11px; }
+.hist-exercise-details dd { overflow-wrap: anywhere; margin: 3px 0 0; color: var(--navy); font-size: 13px; font-weight: 800; }
+.hist-rep-measurements { margin-top: 10px; }
+.hist-rep-measurements > details { padding-left: 10px; border-left: 2px solid var(--mint); }
+
+@media (max-width: 760px) { .hist-exercise-details { grid-column: 1 / -1; } }

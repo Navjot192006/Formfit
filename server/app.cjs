@@ -5,6 +5,8 @@ const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 const { openDatabase, createDatabaseStore } = require("./database.cjs");
+const { exercises: EXERCISES } = require("../exercise-config.json");
+const EXERCISE_IDS = new Set(EXERCISES.map(({ id }) => id));
 
 const SESSION_COOKIE = "ff_session";
 const LIVE_SERVER_ORIGINS = new Set([
@@ -294,7 +296,109 @@ const REP_METRICS = {
     bottomAngle: [-360, 360]
 };
 
-function validateRep(rep, index) {
+const REP_DETAIL_RANGES = {
+    "push-up": {
+        topElbowAngle: [0, 180], bottomElbowAngle: [0, 180], bottomShoulderAngle: [0, 180],
+        elbowAngleRange: [0, 180], meanBodyLineDeviation: [0, 2], maxBodyLineDeviation: [0, 2],
+        descentDurationSeconds: [0, 3600], ascentDurationSeconds: [0, 3600], trackingConfidence: [0, 100]
+    },
+    lunge: {
+        frontKneeAngleAtStart: [0, 180], frontKneeAngleAtBottom: [0, 180], rearKneeAngleAtBottom: [0, 180],
+        hipAngleMinimum: [0, 180], hipAngleMaximum: [0, 180], torsoInclinationAtStart: [0, 90],
+        torsoInclinationAtBottom: [0, 90], torsoInclinationChange: [0, 90], descentDurationSeconds: [0, 3600],
+        ascentDurationSeconds: [0, 3600], trackingConfidence: [0, 100]
+    },
+    deadlift: {
+        startHipAngle: [0, 180], lockoutHipAngle: [0, 180], minimumHipAngle: [0, 180], maximumHipAngle: [0, 180],
+        startKneeAngle: [0, 180], minimumKneeAngle: [0, 180], maximumKneeAngle: [0, 180], torsoInclinationAtStart: [0, 90],
+        torsoInclinationAtLockout: [0, 90], torsoInclinationChange: [0, 90], liftingDurationSeconds: [0, 3600],
+        loweringDurationSeconds: [0, 3600], pauseDurationSeconds: [0, 3600], trackingConfidence: [0, 100]
+    },
+    "shoulder-press": {
+        leftBottomElbowAngle: [0, 180], rightBottomElbowAngle: [0, 180], leftTopElbowAngle: [0, 180],
+        rightTopElbowAngle: [0, 180], leftShoulderAngleAtTop: [0, 180], rightShoulderAngleAtTop: [0, 180],
+        leftArmElevationMax: [-90, 90], rightArmElevationMax: [-90, 90], topElbowAngleDifference: [0, 180],
+        armElevationDifference: [0, 180], pressingDurationSeconds: [0, 3600], loweringDurationSeconds: [0, 3600],
+        trackingConfidence: [0, 100]
+    }
+};
+
+const WORKOUT_DETAIL_RANGES = {
+    sessionSeconds: [0, 86400], completedReps: [0, 1000],
+    meanElbowAngleRange: [0, 180], meanBodyLineDeviation: [0, 2], meanTrackingConfidence: [0, 100],
+    leftReps: [0, 1000], rightReps: [0, 1000], meanFrontKneeAngle: [0, 180], meanHipAngle: [0, 180],
+    meanTorsoInclinationChange: [0, 90], meanHipAngleRange: [0, 180], meanKneeAngleRange: [0, 180],
+    meanLiftingDuration: [0, 3600], meanLoweringDuration: [0, 3600], meanPauseDuration: [0, 3600], meanLeftTopElbowAngle: [0, 180],
+    meanRightTopElbowAngle: [0, 180], meanTopElbowAngleDifference: [0, 180], meanArmElevationDifference: [0, 180], meanPressingDuration: [0, 3600],
+    validHoldSeconds: [0, 86400], bestHoldSeconds: [0, 86400], trackingInterruptions: [0, 100000],
+    alignmentObservations: [0, 1000000], alignedObservations: [0, 1000000], maxBodyLineDeviation: [0, 2]
+};
+
+function validateMeasurementObject(value, field, ranges, integerFields = new Set()) {
+    if (value === undefined) return {};
+    if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length > 32) {
+        fail(400, "VALIDATION_ERROR", `${field} must be a small object of known numeric measurements.`);
+    }
+    const clean = {};
+    for (const [key, item] of Object.entries(value)) {
+        const range = ranges[key];
+        if (!range) fail(400, "VALIDATION_ERROR", `Unsupported ${field} measurement: ${key}.`);
+        clean[key] = validateNumber(item, `${field}.${key}`, ...range);
+        if (clean[key] !== null && integerFields.has(key) && !Number.isInteger(clean[key])) {
+            fail(400, "VALIDATION_ERROR", `${field}.${key} must be a whole number.`);
+        }
+    }
+    return clean;
+}
+
+const INTEGER_WORKOUT_DETAIL_FIELDS = new Set([
+    "completedReps", "leftReps", "rightReps", "trackingInterruptions", "alignmentObservations", "alignedObservations"
+]);
+
+const CLASSIFICATION_STATUSES = new Set([
+    "candidate-needs-confirmation", "ambiguous", "multiple-exercises-detected",
+    "poor-quality-video", "insufficient-body-visibility", "insufficient-input", "unknown-exercise", "manual-selection"
+]);
+
+function validateClassificationMetadata(value, exercise) {
+    if (value === undefined) return undefined;
+    if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length > 8) {
+        fail(400, "VALIDATION_ERROR", "Classification metadata must be a small object.");
+    }
+    const allowed = new Set(["status", "method", "predictedExercise", "confirmedExercise", "confidence", "calibrated", "manuallyCorrected"]);
+    if (Object.keys(value).some((key) => !allowed.has(key))) {
+        fail(400, "VALIDATION_ERROR", "Classification metadata contains an unsupported field.");
+    }
+    if (!CLASSIFICATION_STATUSES.has(value.status)) {
+        fail(400, "VALIDATION_ERROR", "Classification status is not supported.");
+    }
+    if (!["temporal-pose-rules-v1", "manual-selection"].includes(value.method)) {
+        fail(400, "VALIDATION_ERROR", "Classification method is not supported.");
+    }
+    if (value.predictedExercise !== null && value.predictedExercise !== undefined && !EXERCISE_IDS.has(value.predictedExercise)) {
+        fail(400, "VALIDATION_ERROR", "Predicted exercise is not supported.");
+    }
+    if (!EXERCISE_IDS.has(value.confirmedExercise) || value.confirmedExercise !== exercise) {
+        fail(400, "VALIDATION_ERROR", "Confirmed exercise must match the saved workout.");
+    }
+    if (value.confidence !== null && value.confidence !== undefined) {
+        fail(400, "VALIDATION_ERROR", "This experimental classifier cannot save an uncalibrated confidence value.");
+    }
+    if (value.calibrated !== false || typeof value.manuallyCorrected !== "boolean") {
+        fail(400, "VALIDATION_ERROR", "Experimental classification must be marked uncalibrated with a correction flag.");
+    }
+    return {
+        status: value.status,
+        method: value.method,
+        predictedExercise: value.predictedExercise || null,
+        confirmedExercise: value.confirmedExercise,
+        confidence: null,
+        calibrated: false,
+        manuallyCorrected: value.manuallyCorrected
+    };
+}
+
+function validateRep(rep, index, exercise) {
     if (!rep || typeof rep !== "object" || Array.isArray(rep)) {
         fail(400, "VALIDATION_ERROR", "Each rep must be an object.");
     }
@@ -312,6 +416,7 @@ function validateRep(rep, index) {
     if (Object.hasOwn(rep, "side")) {
         clean.side = rep.side === null ? null : requireString(rep.side, "Side", 1, 20);
     }
+    clean.metrics = validateMeasurementObject(rep.metrics, "Rep measurements", REP_DETAIL_RANGES[exercise] || {});
     if (Object.hasOwn(rep, "feedback")) {
         if (!Array.isArray(rep.feedback) || rep.feedback.length > 10) {
             fail(400, "VALIDATION_ERROR", "Rep feedback must be a list of at most 10 messages.");
@@ -323,18 +428,18 @@ function validateRep(rep, index) {
 
 function validateWorkout(body) {
     const allowed = new Set([
-        "exercise", "formScore", "repCount", "rangeOfMotion", "tempo", "reps", "title", "notes"
+        "exercise", "formScore", "repCount", "rangeOfMotion", "tempo", "durationSeconds", "bestHoldSeconds", "details", "reps", "title", "notes"
     ]);
     for (const key of Object.keys(body)) {
         if (!allowed.has(key)) fail(400, "VALIDATION_ERROR", "Unsupported workout field: " + key + ".");
     }
-    if (!["squat", "bicep-curl"].includes(body.exercise)) {
-        fail(400, "VALIDATION_ERROR", "Exercise must be squat or bicep-curl.");
+    if (!EXERCISE_IDS.has(body.exercise)) {
+        fail(400, "VALIDATION_ERROR", "Choose one of the supported exercises.");
     }
     if (body.reps !== undefined && (!Array.isArray(body.reps) || body.reps.length > 1000)) {
         fail(400, "VALIDATION_ERROR", "Reps must be a list of at most 1000 items.");
     }
-    const reps = (body.reps || []).map(validateRep);
+    const reps = (body.reps || []).map((rep, index) => validateRep(rep, index, body.exercise));
     const repCount = body.repCount === undefined ? reps.length : body.repCount;
     if (!Number.isInteger(repCount) || repCount < 0 || repCount > 1000) {
         fail(400, "VALIDATION_ERROR", "Rep count must be an integer between 0 and 1000.");
@@ -345,6 +450,42 @@ function validateWorkout(body) {
         ? null : validateNumber(body.rangeOfMotion, "Range of motion", 0, 360);
     const tempo = body.tempo === undefined
         ? null : validateNumber(body.tempo, "Tempo", 0, 3600);
+    const durationSeconds = body.durationSeconds === undefined
+        ? null : validateNumber(body.durationSeconds, "Duration", 0, 86400);
+    const bestHoldSeconds = body.bestHoldSeconds === undefined
+        ? null : validateNumber(body.bestHoldSeconds, "Best hold duration", 0, 86400);
+    const detailsInput = body.details === undefined ? {} : body.details;
+    if (!detailsInput || typeof detailsInput !== "object" || Array.isArray(detailsInput)) {
+        fail(400, "VALIDATION_ERROR", "Workout details must be an object.");
+    }
+    const { classification: classificationInput, cameraViewStatus, ...measurementInput } = detailsInput;
+    const details = validateMeasurementObject(measurementInput, "Workout measurements", WORKOUT_DETAIL_RANGES, INTEGER_WORKOUT_DETAIL_FIELDS);
+    if (cameraViewStatus !== undefined) {
+        const allowedViewStatuses = new Set(["side-profile-likely", "front-or-diagonal-possible", "view-unclear", "view-unavailable"]);
+        if (body.exercise !== "deadlift" || !allowedViewStatuses.has(cameraViewStatus)) {
+            fail(400, "VALIDATION_ERROR", "Camera-view status is supported only for Deadlift and must be a recognized advisory.");
+        }
+        details.cameraViewStatus = cameraViewStatus;
+    }
+    const classification = validateClassificationMetadata(classificationInput, body.exercise);
+    if (classification) details.classification = classification;
+    if (body.reps !== undefined && repCount !== reps.length) {
+        fail(400, "VALIDATION_ERROR", "Rep count must match the number of saved rep measurements.");
+    }
+    if (body.exercise === "plank" && (repCount !== 0 || reps.length !== 0)) {
+        fail(400, "VALIDATION_ERROR", "Plank sessions store duration and cannot contain repetitions.");
+    }
+    if (bestHoldSeconds !== null && durationSeconds !== null && bestHoldSeconds > durationSeconds) {
+        fail(400, "VALIDATION_ERROR", "Best hold duration cannot exceed the session's valid hold duration.");
+    }
+    if (body.exercise === "plank") {
+        if (details.validHoldSeconds != null && durationSeconds != null && details.validHoldSeconds > durationSeconds) {
+            fail(400, "VALIDATION_ERROR", "Valid hold duration cannot exceed the session duration.");
+        }
+        if (details.bestHoldSeconds != null && details.validHoldSeconds != null && details.bestHoldSeconds > details.validHoldSeconds) {
+            fail(400, "VALIDATION_ERROR", "Best hold duration cannot exceed total valid hold duration.");
+        }
+    }
 
     return {
         exercise: body.exercise,
@@ -352,6 +493,9 @@ function validateWorkout(body) {
         repCount,
         rangeOfMotion,
         tempo,
+        durationSeconds,
+        bestHoldSeconds,
+        details,
         reps,
         title: body.title === undefined ? "" : requireString(body.title, "Title", 0, 60),
         notes: body.notes === undefined ? "" : requireString(body.notes, "Notes", 0, 400)
@@ -389,12 +533,8 @@ async function publicUser(db, id) {
     return { ...row, createdAt: row.createdAt };
 }
 
-async function mapWorkout(db, row) {
-    if (!row) return null;
-    const repRows = await db.prepare(
-        "SELECT * FROM workout_reps WHERE workout_id = ? ORDER BY rep_number"
-    ).all(row.id);
-    const reps = repRows.map((item) => ({
+function mapRepRow(item) {
+    return {
         repNumber: item.rep_number,
         formScore: item.form_score,
         rangeOfMotion: item.range_of_motion,
@@ -413,8 +553,12 @@ async function mapWorkout(db, row) {
         tempoScore: item.tempo_score,
         topAngle: item.top_angle,
         bottomAngle: item.bottom_angle,
+        metrics: JSON.parse(item.metrics_json || "{}"),
         feedback: JSON.parse(item.feedback_json)
-    }));
+    };
+}
+
+function mapWorkoutRow(row, repRows) {
     return {
         id: row.id,
         userId: row.user_id || null,
@@ -426,8 +570,33 @@ async function mapWorkout(db, row) {
         repCount: row.rep_count,
         rangeOfMotion: row.range_of_motion,
         tempo: row.tempo,
-        reps
+        durationSeconds: row.duration_seconds ?? null,
+        bestHoldSeconds: row.best_hold_seconds ?? null,
+        details: JSON.parse(row.details_json || "{}"),
+        reps: repRows.map(mapRepRow)
     };
+}
+
+async function mapWorkout(db, row) {
+    if (!row) return null;
+    const repRows = await db.prepare(
+        "SELECT * FROM workout_reps WHERE workout_id = ? ORDER BY rep_number"
+    ).all(row.id);
+    return mapWorkoutRow(row, repRows);
+}
+
+async function mapWorkoutRows(db, rows) {
+    const repsByWorkout = new Map(rows.map((row) => [row.id, []]));
+    for (let offset = 0; offset < rows.length; offset += 500) {
+        const chunk = rows.slice(offset, offset + 500);
+        const ids = chunk.map((row) => row.id);
+        const placeholders = ids.map(() => "?").join(", ");
+        const repRows = await db.prepare(
+            `SELECT * FROM workout_reps WHERE workout_id IN (${placeholders}) ORDER BY workout_id, rep_number`
+        ).all(...ids);
+        for (const rep of repRows) repsByWorkout.get(rep.workout_id)?.push(rep);
+    }
+    return rows.map((row) => mapWorkoutRow(row, repsByWorkout.get(row.id) || []));
 }
 
 async function insertWorkout(db, owner, data, options = {}) {
@@ -442,13 +611,14 @@ async function insertWorkout(db, owner, data, options = {}) {
     const id = crypto.randomUUID();
     const date = options.date || new Date().toISOString();
     await db.prepare(
-        "INSERT INTO workouts (id, user_id, guest_id, date, title, notes, exercise, form_score, rep_count, range_of_motion, tempo, legacy_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO workouts (id, user_id, guest_id, date, title, notes, exercise, form_score, rep_count, range_of_motion, tempo, duration_seconds, best_hold_seconds, details_json, legacy_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ).run(
         id, owner.userId, owner.guestId, date, data.title, data.notes, data.exercise,
-        data.formScore, data.repCount, data.rangeOfMotion, data.tempo, options.legacyId || null
+        data.formScore, data.repCount, data.rangeOfMotion, data.tempo, data.durationSeconds, data.bestHoldSeconds,
+        JSON.stringify(data.details || {}), options.legacyId || null
     );
     const insertRep = db.prepare(
-        "INSERT INTO workout_reps (workout_id, rep_number, form_score, range_of_motion, duration, confidence, side, depth_score, hip_score, torso_score, bottom_stability_score, knee_angle, hip_angle, torso_angle, elbow_stability_score, rom_score, tempo_score, top_angle, bottom_angle, feedback_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO workout_reps (workout_id, rep_number, form_score, range_of_motion, duration, confidence, side, depth_score, hip_score, torso_score, bottom_stability_score, knee_angle, hip_angle, torso_angle, elbow_stability_score, rom_score, tempo_score, top_angle, bottom_angle, feedback_json, metrics_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     );
     for (const rep of data.reps) {
         await insertRep.run(
@@ -471,7 +641,8 @@ async function insertWorkout(db, owner, data, options = {}) {
             rep.tempoScore ?? null,
             rep.topAngle ?? null,
             rep.bottomAngle ?? null,
-            JSON.stringify(rep.feedback || [])
+            JSON.stringify(rep.feedback || []),
+            JSON.stringify(rep.metrics || {})
         );
     }
     return mapWorkout(db, await db.prepare("SELECT * FROM workouts WHERE id = ?").get(id));
@@ -573,6 +744,7 @@ function serveStatic(req, res, publicRoot, pathname) {
     res.writeHead(200, {
         "Content-Type": MIME_TYPES[path.extname(filePath).toLowerCase()] || "application/octet-stream",
         "Content-Length": stat.size,
+        "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "strict-origin-when-cross-origin"
     });
@@ -594,7 +766,9 @@ function createApp(options = {}) {
         res.setHeader("X-Content-Type-Options", "nosniff");
         res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
         res.setHeader("X-Frame-Options", "DENY");
-        res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+        // FormFit analyzes live camera frames locally in the browser. Permit this
+        // same-origin app to open the camera, while keeping microphone access off.
+        res.setHeader("Permissions-Policy", "camera=(self), microphone=(), geolocation=()");
 
         try {
             await db.ready;
@@ -643,14 +817,48 @@ function createApp(options = {}) {
             if (route === "/api/admin/users" && method === "GET") {
                 await requireTeacher(req, db);
                 const users = await db.prepare(
-                    "SELECT id, name, email, provider, role, created_at AS createdAt FROM users ORDER BY created_at DESC"
+                    `SELECT u.id, u.name, u.email, u.provider, u.role, u.created_at AS "createdAt",
+                        COALESCE(workout_summary.workout_count, 0) AS "workoutCount",
+                        COALESCE(workout_summary.repetition_count, 0) AS "repetitionCount"
+                    FROM users AS u
+                    LEFT JOIN (
+                        SELECT w.user_id, COUNT(DISTINCT w.id) AS workout_count,
+                            COUNT(r.rep_number) AS repetition_count
+                        FROM workouts AS w
+                        LEFT JOIN workout_reps AS r ON r.workout_id = w.id
+                        WHERE w.user_id IS NOT NULL
+                        GROUP BY w.user_id
+                    ) AS workout_summary ON workout_summary.user_id = u.id
+                    ORDER BY u.created_at DESC`
                 ).all();
-                const workoutRows = db.prepare("SELECT * FROM workouts WHERE user_id = ? ORDER BY date DESC");
-                const result = await Promise.all(users.map(async (user) => ({
+                sendJson(res, 200, { users: users.map((user) => ({
                     ...user,
-                    workouts: await Promise.all((await workoutRows.all(user.id)).map((row) => mapWorkout(db, row)))
-                })));
-                sendJson(res, 200, { users: result });
+                    workoutCount: Number(user.workoutCount),
+                    repetitionCount: Number(user.repetitionCount)
+                })) });
+                return;
+            }
+
+            const adminUserWorkoutsMatch = route.match(/^\/api\/admin\/users\/([^/]+)\/workouts$/);
+            if (adminUserWorkoutsMatch) {
+                if (method !== "GET") {
+                    res.setHeader("Allow", "GET");
+                    fail(405, "METHOD_NOT_ALLOWED", "Use GET to read a user's workouts.");
+                }
+                await requireTeacher(req, db);
+                let targetId;
+                try {
+                    targetId = decodeURIComponent(adminUserWorkoutsMatch[1]);
+                } catch {
+                    fail(400, "INVALID_ID", "User ID is invalid.");
+                }
+                if (!targetId || targetId.length > 100) fail(400, "INVALID_ID", "User ID is invalid.");
+                const user = await db.prepare("SELECT id FROM users WHERE id = ?").get(targetId);
+                if (!user) fail(404, "NOT_FOUND", "User account not found.");
+                const rows = await db.prepare(
+                    "SELECT * FROM workouts WHERE user_id = ? ORDER BY date DESC"
+                ).all(targetId);
+                sendJson(res, 200, { workouts: await mapWorkoutRows(db, rows) });
                 return;
             }
 
@@ -863,6 +1071,8 @@ function createApp(options = {}) {
                             repCount: legacy.repCount,
                             rangeOfMotion: legacy.rangeOfMotion ?? null,
                             tempo: legacy.tempo ?? null,
+                            durationSeconds: legacy.durationSeconds ?? null,
+                            bestHoldSeconds: legacy.bestHoldSeconds ?? null,
                             reps: legacy.reps || [],
                             title: legacy.title || "",
                             notes: legacy.notes || ""

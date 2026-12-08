@@ -907,3 +907,15 @@ body {
         transition: none;
     }
 }
+
+.ins-movement-measurements { margin-bottom: 18px; }
+.ins-movement-measurements h2 { margin: 6px 0 14px; font: 500 26px Georgia, serif; color: var(--navy); }
+.ins-movement-measurements > dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 9px; margin: 0; }
+.ins-movement-measurements > dl > div, #movementRepMeasurements dl > div { padding: 10px 12px; border-radius: 11px; background: #f4f8f5; }
+.ins-movement-measurements dt, #movementRepMeasurements dt { color: var(--text-muted); font-size: 11px; }
+.ins-movement-measurements dd, #movementRepMeasurements dd { margin: 4px 0 0; color: var(--navy); font-size: 14px; font-weight: 800; }
+#movementRepMeasurements { margin-top: 8px; }
+#movementRepMeasurements details { padding: 3px 0; }
+#movementRepMeasurements summary { padding: 10px 0; color: var(--green); font-size: 13px; font-weight: 800; cursor: pointer; }
+#movementRepMeasurements dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin: 0; }
+.ins-movement-measurements > small { display: block; margin-top: 12px; color: var(--text-muted); }

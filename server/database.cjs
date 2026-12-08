@@ -3,6 +3,9 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
+const { exercises: EXERCISES } = require("../exercise-config.json");
+const EXERCISE_IDS = EXERCISES.map(({ id }) => id);
+const EXERCISE_CHECK_SQL = EXERCISE_IDS.map((id) => `'${id.replaceAll("'", "''")}'`).join(", ");
 
 function openDatabase(filename) {
     if (filename === undefined && process.env.DATABASE_URL) {
@@ -56,11 +59,14 @@ function openDatabase(filename) {
         " date TEXT NOT NULL,",
         " title TEXT NOT NULL DEFAULT '' CHECK (length(title) <= 60),",
         " notes TEXT NOT NULL DEFAULT '' CHECK (length(notes) <= 400),",
-        " exercise TEXT NOT NULL CHECK (exercise IN ('squat', 'bicep-curl')),",
+        ` exercise TEXT NOT NULL CHECK (exercise IN (${EXERCISE_CHECK_SQL})),`,
         " form_score REAL CHECK (form_score IS NULL OR form_score BETWEEN 0 AND 100),",
         " rep_count INTEGER NOT NULL DEFAULT 0 CHECK (rep_count BETWEEN 0 AND 1000),",
         " range_of_motion REAL CHECK (range_of_motion IS NULL OR range_of_motion BETWEEN 0 AND 360),",
         " tempo REAL CHECK (tempo IS NULL OR tempo BETWEEN 0 AND 3600),",
+        " duration_seconds REAL CHECK (duration_seconds IS NULL OR duration_seconds BETWEEN 0 AND 86400),",
+        " best_hold_seconds REAL CHECK (best_hold_seconds IS NULL OR best_hold_seconds BETWEEN 0 AND 86400),",
+        " details_json TEXT NOT NULL DEFAULT '{}',",
         " legacy_id TEXT,",
         " CHECK ((user_id IS NULL) <> (guest_id IS NULL))",
         ");",
@@ -89,6 +95,7 @@ function openDatabase(filename) {
         " top_angle REAL CHECK (top_angle IS NULL OR top_angle BETWEEN -360 AND 360),",
         " bottom_angle REAL CHECK (bottom_angle IS NULL OR bottom_angle BETWEEN -360 AND 360),",
         " feedback_json TEXT NOT NULL DEFAULT '[]',",
+        " metrics_json TEXT NOT NULL DEFAULT '{}',",
         " PRIMARY KEY (workout_id, rep_number)",
         ");",
         "CREATE TABLE IF NOT EXISTS video_assets (",
@@ -105,13 +112,16 @@ function openDatabase(filename) {
         " CHECK ((user_id IS NULL) <> (guest_id IS NULL))",
         ");",
         "CREATE INDEX IF NOT EXISTS idx_video_assets_user_created ON video_assets(user_id, created_at DESC);",
-        "CREATE INDEX IF NOT EXISTS idx_video_assets_workout ON video_assets(workout_id);"
+        "CREATE INDEX IF NOT EXISTS idx_video_assets_workout ON video_assets(workout_id);",
+        "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
     ].join("\n"));
 
     const userColumns = db.prepare("PRAGMA table_info(users)").all();
     if (!userColumns.some((column) => column.name === "role")) {
         db.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'student' CHECK (role IN ('student', 'teacher'))");
     }
+
+    migrateSqliteWorkouts(db);
 
     db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(new Date().toISOString());
     return db;
@@ -120,6 +130,65 @@ function openDatabase(filename) {
 function pgSql(sql) {
     let index = 0;
     return sql.replace(/\?/g, () => "$" + (++index));
+}
+
+function migrateSqliteWorkouts(db) {
+    const table = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'workouts'").get();
+    const columns = db.prepare("PRAGMA table_info(workouts)").all().map((column) => column.name);
+    const repColumns = db.prepare("PRAGMA table_info(workout_reps)").all().map((column) => column.name);
+    const sql = table?.sql || "";
+    const needsRebuild = !columns.includes("duration_seconds") || !columns.includes("best_hold_seconds") ||
+        !columns.includes("details_json") || EXERCISE_IDS.some((id) => !sql.includes(`'${id}'`));
+
+    if (needsRebuild) {
+        const durationColumn = columns.includes("duration_seconds") ? "duration_seconds" : "NULL";
+        const bestHoldColumn = columns.includes("best_hold_seconds") ? "best_hold_seconds" : "NULL";
+        const detailsColumn = columns.includes("details_json") ? "details_json" : "'{}'";
+        db.exec("PRAGMA foreign_keys = OFF");
+        db.exec("BEGIN IMMEDIATE");
+        try {
+            db.exec([
+                "CREATE TABLE workouts_migrating (",
+                " id TEXT PRIMARY KEY,",
+                " user_id TEXT REFERENCES users(id) ON DELETE CASCADE,",
+                " guest_id TEXT, date TEXT NOT NULL,",
+                " title TEXT NOT NULL DEFAULT '' CHECK (length(title) <= 60),",
+                " notes TEXT NOT NULL DEFAULT '' CHECK (length(notes) <= 400),",
+                ` exercise TEXT NOT NULL CHECK (exercise IN (${EXERCISE_CHECK_SQL})),`,
+                " form_score REAL CHECK (form_score IS NULL OR form_score BETWEEN 0 AND 100),",
+                " rep_count INTEGER NOT NULL DEFAULT 0 CHECK (rep_count BETWEEN 0 AND 1000),",
+                " range_of_motion REAL CHECK (range_of_motion IS NULL OR range_of_motion BETWEEN 0 AND 360),",
+                " tempo REAL CHECK (tempo IS NULL OR tempo BETWEEN 0 AND 3600),",
+                " duration_seconds REAL CHECK (duration_seconds IS NULL OR duration_seconds BETWEEN 0 AND 86400),",
+                " best_hold_seconds REAL CHECK (best_hold_seconds IS NULL OR best_hold_seconds BETWEEN 0 AND 86400),",
+                " details_json TEXT NOT NULL DEFAULT '{}',",
+                " legacy_id TEXT, CHECK ((user_id IS NULL) <> (guest_id IS NULL))",
+                ");",
+                `INSERT INTO workouts_migrating (id, user_id, guest_id, date, title, notes, exercise, form_score, rep_count, range_of_motion, tempo, duration_seconds, best_hold_seconds, details_json, legacy_id) SELECT id, user_id, guest_id, date, title, notes, exercise, form_score, rep_count, range_of_motion, tempo, ${durationColumn}, ${bestHoldColumn}, ${detailsColumn}, legacy_id FROM workouts;`,
+                "DROP TABLE workouts;",
+                "ALTER TABLE workouts_migrating RENAME TO workouts;",
+                "CREATE INDEX IF NOT EXISTS idx_workouts_user_date ON workouts(user_id, date DESC);",
+                "CREATE INDEX IF NOT EXISTS idx_workouts_guest_date ON workouts(guest_id, date DESC);",
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_workouts_user_legacy ON workouts(user_id, legacy_id) WHERE user_id IS NOT NULL AND legacy_id IS NOT NULL;",
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_workouts_guest_legacy ON workouts(guest_id, legacy_id) WHERE guest_id IS NOT NULL AND legacy_id IS NOT NULL;"
+            ].join("\n"));
+            const violations = db.prepare("PRAGMA foreign_key_check").all();
+            if (violations.length) throw new Error("Workout migration found broken foreign-key references.");
+            db.exec("COMMIT");
+        } catch (error) {
+            db.exec("ROLLBACK");
+            throw error;
+        } finally {
+            db.exec("PRAGMA foreign_keys = ON");
+        }
+    }
+    if (!repColumns.includes("metrics_json")) {
+        db.exec("ALTER TABLE workout_reps ADD COLUMN metrics_json TEXT NOT NULL DEFAULT '{}'");
+    }
+    db.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (1, ?) ON CONFLICT(version) DO NOTHING")
+        .run(new Date().toISOString());
+    db.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (2, ?) ON CONFLICT(version) DO NOTHING")
+        .run(new Date().toISOString());
 }
 
 function prepared(execute, sql) {
@@ -162,11 +231,14 @@ const POSTGRES_SCHEMA = [
     " id TEXT PRIMARY KEY, user_id TEXT REFERENCES users(id) ON DELETE CASCADE, guest_id TEXT,",
     " date TEXT NOT NULL, title TEXT NOT NULL DEFAULT '' CHECK (length(title) <= 60),",
     " notes TEXT NOT NULL DEFAULT '' CHECK (length(notes) <= 400),",
-    " exercise TEXT NOT NULL CHECK (exercise IN ('squat', 'bicep-curl')),",
+    ` exercise TEXT NOT NULL CHECK (exercise IN (${EXERCISE_CHECK_SQL})),`,
     " form_score DOUBLE PRECISION CHECK (form_score IS NULL OR form_score BETWEEN 0 AND 100),",
     " rep_count INTEGER NOT NULL DEFAULT 0 CHECK (rep_count BETWEEN 0 AND 1000),",
     " range_of_motion DOUBLE PRECISION CHECK (range_of_motion IS NULL OR range_of_motion BETWEEN 0 AND 360),",
-    " tempo DOUBLE PRECISION CHECK (tempo IS NULL OR tempo BETWEEN 0 AND 3600), legacy_id TEXT,",
+    " tempo DOUBLE PRECISION CHECK (tempo IS NULL OR tempo BETWEEN 0 AND 3600),",
+    " duration_seconds DOUBLE PRECISION CHECK (duration_seconds IS NULL OR duration_seconds BETWEEN 0 AND 86400), legacy_id TEXT,",
+    " best_hold_seconds DOUBLE PRECISION CHECK (best_hold_seconds IS NULL OR best_hold_seconds BETWEEN 0 AND 86400),",
+    " details_json TEXT NOT NULL DEFAULT '{}',",
     " CHECK ((user_id IS NULL) <> (guest_id IS NULL))",
     ");",
     "CREATE INDEX IF NOT EXISTS idx_workouts_user_date ON workouts(user_id, date DESC);",
@@ -191,7 +263,7 @@ const POSTGRES_SCHEMA = [
     " tempo_score DOUBLE PRECISION CHECK (tempo_score IS NULL OR tempo_score BETWEEN 0 AND 100),",
     " top_angle DOUBLE PRECISION CHECK (top_angle IS NULL OR top_angle BETWEEN -360 AND 360),",
     " bottom_angle DOUBLE PRECISION CHECK (bottom_angle IS NULL OR bottom_angle BETWEEN -360 AND 360),",
-    " feedback_json TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (workout_id, rep_number)",
+    " feedback_json TEXT NOT NULL DEFAULT '[]', metrics_json TEXT NOT NULL DEFAULT '{}', PRIMARY KEY (workout_id, rep_number)",
     ");",
     "CREATE TABLE IF NOT EXISTS video_assets (",
     " id TEXT PRIMARY KEY, user_id TEXT REFERENCES users(id) ON DELETE CASCADE, guest_id TEXT,",
@@ -203,8 +275,38 @@ const POSTGRES_SCHEMA = [
     " created_at TEXT NOT NULL, CHECK ((user_id IS NULL) <> (guest_id IS NULL))",
     ");",
     "CREATE INDEX IF NOT EXISTS idx_video_assets_user_created ON video_assets(user_id, created_at DESC);",
-    "CREATE INDEX IF NOT EXISTS idx_video_assets_workout ON video_assets(workout_id);"
+    "CREATE INDEX IF NOT EXISTS idx_video_assets_workout ON video_assets(workout_id);",
+    "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL)"
 ].join("\n");
+
+async function migratePostgresWorkouts(pool) {
+    const connection = await pool.connect();
+    try {
+        await connection.query("BEGIN");
+        const applied = await connection.query("SELECT 1 FROM schema_migrations WHERE version = 1");
+        if (applied.rowCount === 0) {
+            await connection.query("ALTER TABLE workouts ADD COLUMN IF NOT EXISTS duration_seconds DOUBLE PRECISION CHECK (duration_seconds IS NULL OR duration_seconds BETWEEN 0 AND 86400)");
+            await connection.query("ALTER TABLE workouts ADD COLUMN IF NOT EXISTS best_hold_seconds DOUBLE PRECISION CHECK (best_hold_seconds IS NULL OR best_hold_seconds BETWEEN 0 AND 86400)");
+            await connection.query("ALTER TABLE workouts DROP CONSTRAINT IF EXISTS workouts_exercise_check");
+            await connection.query(`ALTER TABLE workouts ADD CONSTRAINT workouts_exercise_check CHECK (exercise IN (${EXERCISE_CHECK_SQL}))`);
+            await connection.query("INSERT INTO schema_migrations(version, applied_at) VALUES (1, NOW()) ON CONFLICT(version) DO NOTHING");
+        }
+        const detailsMigration = await connection.query("SELECT 1 FROM schema_migrations WHERE version = 2");
+        if (detailsMigration.rowCount === 0) {
+            await connection.query("ALTER TABLE workouts ADD COLUMN IF NOT EXISTS details_json TEXT NOT NULL DEFAULT '{}'");
+            await connection.query("ALTER TABLE workout_reps ADD COLUMN IF NOT EXISTS metrics_json TEXT NOT NULL DEFAULT '{}'");
+            await connection.query("ALTER TABLE workouts DROP CONSTRAINT IF EXISTS workouts_exercise_check");
+            await connection.query(`ALTER TABLE workouts ADD CONSTRAINT workouts_exercise_check CHECK (exercise IN (${EXERCISE_CHECK_SQL}))`);
+            await connection.query("INSERT INTO schema_migrations(version, applied_at) VALUES (2, NOW()) ON CONFLICT(version) DO NOTHING");
+        }
+        await connection.query("COMMIT");
+    } catch (error) {
+        await connection.query("ROLLBACK");
+        throw error;
+    } finally {
+        connection.release();
+    }
+}
 
 function createDatabaseStore(database) {
     if (database?.__formfitPostgres) {
@@ -230,9 +332,9 @@ function createDatabaseStore(database) {
             ready: Promise.resolve()
         });
         const store = fromClient(pool);
-        store.ready = pool.query(POSTGRES_SCHEMA).then(() =>
-            pool.query("DELETE FROM sessions WHERE expires_at <= $1", [new Date().toISOString()])
-        );
+        store.ready = pool.query(POSTGRES_SCHEMA)
+            .then(() => migratePostgresWorkouts(pool))
+            .then(() => pool.query("DELETE FROM sessions WHERE expires_at <= $1", [new Date().toISOString()]));
         return store;
     }
 

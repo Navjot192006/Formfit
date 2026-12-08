@@ -1,0 +1,11 @@
+{
+  "exercises": [
+    { "id": "squat", "name": "Squat", "category": "Lower Body", "image": "assets/squat-athlete.png", "mode": "reps", "cameraGuide": "Side view with your full body in frame." },
+    { "id": "bicep-curl", "name": "Bicep Curl", "category": "Upper Body", "image": "assets/bicep-curl-athlete.png", "mode": "reps", "cameraGuide": "Keep your shoulder, elbow and wrist visible." },
+    { "id": "push-up", "name": "Push-Up", "category": "Upper Body", "image": "assets/pushup-athlete.png", "mode": "reps", "cameraGuide": "Side view with shoulder, elbow, hip and ankle visible.", "readiness": "beta" },
+    { "id": "lunge", "name": "Lunge", "category": "Lower Body", "image": "assets/lunge-athlete.png", "mode": "reps", "cameraGuide": "Front or three-quarter view with both legs visible.", "readiness": "beta" },
+    { "id": "deadlift", "name": "Deadlift", "category": "Lower Body", "image": "assets/deadlift-athlete.png", "mode": "reps", "cameraGuide": "Side view with shoulder, hip and knee visible.", "readiness": "beta" },
+    { "id": "shoulder-press", "name": "Shoulder Press", "category": "Upper Body", "image": "assets/shoulder-press-athlete.png", "mode": "reps", "cameraGuide": "Keep shoulders, elbows and wrists visible.", "readiness": "beta" },
+    { "id": "plank", "name": "Plank", "category": "Core", "image": "assets/plank-athlete.png", "mode": "hold", "cameraGuide": "Side view with shoulder, hip and ankle visible.", "readiness": "beta" }
+  ]
+}

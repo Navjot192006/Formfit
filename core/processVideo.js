@@ -25,6 +25,10 @@ import {
 
     getLastVideoTime,
     setLastVideoTime,
+    getLastLiveTimestamp,
+    setLastLiveTimestamp,
+    getLiveWorkoutStartedAt,
+    getSelectedExercise,
 
     setCurrentVideoTime,
     incrementCurrentFrame,
@@ -50,11 +54,77 @@ import {
 } from "./drawPose.js";
 
 
+function reportLivePose(video, found, frame = null) {
+    if (!video?.srcObject) return;
+
+    if (!found) {
+        const canvas = getCanvas();
+        const ctx = getCtx();
+        if (canvas && ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+
+    video.dispatchEvent(new CustomEvent("formfit:pose", {
+        detail: { found, frame }
+    }));
+}
+
+function recordMissingPoseFrame(video, time = null) {
+    const startedAt = getLiveWorkoutStartedAt();
+    const frameTime = Number.isFinite(time) ? time
+        : video?.srcObject && Number.isFinite(startedAt)
+            ? Math.max(0, (performance.now() - startedAt) / 1000)
+            : Number(video?.currentTime || 0);
+    const frameData = {
+        frame: incrementCurrentFrame(),
+        time: frameTime,
+        landmarks: Array.from({ length: 33 }, () => ({ x: 0, y: 0, z: 0, visibility: 0, presence: 0 })),
+        angles: {}
+    };
+    // Keep gap markers for the five new state-machine detectors. Leave the
+    // established Squat and Curl analysis histories unchanged.
+    if (["push-up", "lunge", "deadlift", "shoulder-press", "plank"].includes(getSelectedExercise())) {
+        addPoseHistory(frameData);
+    }
+    reportLivePose(video, false, frameData);
+}
+
+
+let videoProcessingLoopActive = false;
+let videoProcessingFrameId = null;
+
+
+function scheduleVideoProcessingFrame() {
+    if (!videoProcessingLoopActive || videoProcessingFrameId !== null) return;
+    videoProcessingFrameId = requestAnimationFrame(() => {
+        videoProcessingFrameId = null;
+        processVideoFrame();
+    });
+}
+
+
+export function startVideoProcessingLoop() {
+    if (videoProcessingLoopActive) return;
+    videoProcessingLoopActive = true;
+    scheduleVideoProcessingFrame();
+}
+
+
+export function stopVideoProcessingLoop() {
+    videoProcessingLoopActive = false;
+    if (videoProcessingFrameId !== null) {
+        cancelAnimationFrame(videoProcessingFrameId);
+        videoProcessingFrameId = null;
+    }
+}
+
+
 // ============================================================
 // PROCESS VIDEO
 // ============================================================
 
-export function processVideo() {
+function processVideoFrame() {
+
+    if (!videoProcessingLoopActive) return;
 
     const landmarker =
         getPoseLandmarker();
@@ -81,9 +151,7 @@ export function processVideo() {
         !landmarker
     ) {
 
-        requestAnimationFrame(
-            processVideo
-        );
+        scheduleVideoProcessingFrame();
 
         return;
     }
@@ -91,9 +159,7 @@ export function processVideo() {
 
     if (!video) {
 
-        requestAnimationFrame(
-            processVideo
-        );
+        scheduleVideoProcessingFrame();
 
         return;
     }
@@ -104,6 +170,7 @@ export function processVideo() {
         video.ended
     ) {
 
+        stopVideoProcessingLoop();
         setIsProcessingVideo(
             false
         );
@@ -121,9 +188,19 @@ export function processVideo() {
         const currentTime =
             video.currentTime;
 
+        const isLiveCamera =
+            Boolean(video.srcObject);
+
+        const liveStartedAt =
+            getLiveWorkoutStartedAt();
+
+        const frameTime = isLiveCamera && Number.isFinite(liveStartedAt)
+            ? Math.max(0, (performance.now() - liveStartedAt) / 1000)
+            : currentTime;
+
 
         setCurrentVideoTime(
-            currentTime
+            frameTime
         );
 
 
@@ -140,9 +217,7 @@ export function processVideo() {
             lastVideoTime
         ) {
 
-            requestAnimationFrame(
-                processVideo
-            );
+            scheduleVideoProcessingFrame();
 
             return;
         }
@@ -157,10 +232,17 @@ export function processVideo() {
         // MEDIAPIPE TIMESTAMP
         // ====================================================
 
-        const timestampMs =
-            Math.round(
-                currentTime * 1000
+        let timestampMs;
+
+        if (isLiveCamera) {
+            timestampMs = Math.max(
+                Math.round(performance.now()),
+                getLastLiveTimestamp() + 1
             );
+            setLastLiveTimestamp(timestampMs);
+        } else {
+            timestampMs = Math.round(currentTime * 1000);
+        }
 
 
         // ====================================================
@@ -184,9 +266,9 @@ export function processVideo() {
             results.landmarks.length === 0
         ) {
 
-            requestAnimationFrame(
-                processVideo
-            );
+            recordMissingPoseFrame(video, frameTime);
+
+            scheduleVideoProcessingFrame();
 
             return;
         }
@@ -201,9 +283,9 @@ export function processVideo() {
             rawLandmarks.length < 33
         ) {
 
-            requestAnimationFrame(
-                processVideo
-            );
+            recordMissingPoseFrame(video, frameTime);
+
+            scheduleVideoProcessingFrame();
 
             return;
         }
@@ -224,9 +306,9 @@ export function processVideo() {
             landmarks.length < 33
         ) {
 
-            requestAnimationFrame(
-                processVideo
-            );
+            recordMissingPoseFrame(video, frameTime);
+
+            scheduleVideoProcessingFrame();
 
             return;
         }
@@ -343,7 +425,7 @@ export function processVideo() {
                 incrementCurrentFrame(),
 
             time:
-                currentTime,
+                frameTime,
 
             landmarks:
                 storedLandmarks,
@@ -366,13 +448,14 @@ export function processVideo() {
         );
 
 
+        reportLivePose(video, true, frameData);
+
+
         // ====================================================
         // PROCESS NEXT VIDEO FRAME
         // ====================================================
 
-        requestAnimationFrame(
-            processVideo
-        );
+        scheduleVideoProcessingFrame();
 
     }
 
@@ -384,9 +467,10 @@ export function processVideo() {
         );
 
 
-        requestAnimationFrame(
-            processVideo
-        );
+        recordMissingPoseFrame(video);
+
+
+        scheduleVideoProcessingFrame();
 
     }
 

@@ -55,7 +55,7 @@ When exercising without a trainer, it is hard to tell whether an exercise is bei
 - **Movement tempo**
 - **Exercise-specific form**
 
-Currently supported exercises: **squats** and **bicep curls**.
+The app has analysis routes for **squat, bicep curl, push-up, lunge, deadlift, shoulder press, and plank**. The original Squat and Bicep Curl have form scoring. Push-Up, Lunge, Deadlift, Shoulder Press and Plank are marked **BETA** while their 2D thresholds still need validation against real, manually labelled exercise clips. Plank is tracked as valid hold duration, never as repetitions.
 
 > **Privacy:** all analysis runs in your browser. Your videos are never uploaded anywhere.
 
@@ -65,8 +65,11 @@ Currently supported exercises: **squats** and **bicep curls**.
 
 | | Feature | Details |
 |---|---|---|
-| 🎥 | **Video analysis** | Upload a side-view video and get a form score, rep count, range of motion and tempo |
-| 🔍 | **Rep-by-rep breakdown** | Radar chart, score bars, tempo split, joint measurements and coach notes for every rep, plus a "Watch this rep" playback |
+| 🎥 | **Video analysis** | Upload a clip for exercise-specific repetition or hold tracking and measurements; form scores are currently generated only for Squat and Bicep Curl |
+| 📷 | **Live camera** | Analyze one selected exercise from a browser camera using the same pose-frame pipeline as uploads |
+| 🧭 | **Automatic exercise suggestion** | Experimental temporal landmark rules suggest one of seven exercise analyzers; users must confirm or correct the result and can switch to manual selection |
+| 🏋️ | **Seven exercise routes** | Shared MediaPipe pose frames with exercise-specific 2D joint-angle and alignment logic; the five added exercise routes remain BETA |
+| 🔍 | **Rep-by-rep breakdown** | Available joint measurements and rule-based coaching observations for each detected rep; recorded-video playback is available for uploaded clips |
 | 💾 | **Save workouts** | Save any analysis to your history with one click |
 | 🧠 | **Form insights** | A radar profile of your strengths, a 12-week consistency calendar with streaks, trend charts, a written coach summary and a downloadable report card |
 | 📈 | **History page** | Summary stats, a form-score trend chart, an exercise filter, and edit and delete for each session |
@@ -115,7 +118,8 @@ flowchart LR
     C --> D[Joint angle calculation]
     D --> E[Rep detection]
     E --> F[Rep-by-rep analysis]
-    F --> G[Form score and feedback]
+    F --> G[Exercise measurements and feedback]
+    G --> H[Scoring for Squat and Bicep Curl only]
 ```
 
 1. The user uploads an exercise video.
@@ -125,13 +129,13 @@ flowchart LR
 5. Joint angles and movement information are calculated.
 6. Exercise-specific logic detects completed repetitions.
 7. Each detected repetition is analyzed.
-8. A form score and feedback are generated.
+8. Measurements and rule-based feedback are generated. Form scores are generated only for Squat and Bicep Curl; the five added exercise routes do not produce a form score.
 
 ---
 
 ## How Scoring Works
 
-Each repetition receives a **form score from 0 to 100**. The overall score is the average of all reps.
+Squat and Bicep Curl repetitions receive a **form score from 0 to 100**. The overall score is the average of those reps. Push-Up, Lunge, Deadlift and Shoulder Press store movement measurements and feedback without a score; Plank stores hold duration and alignment observations with zero repetitions.
 
 **Squat**
 
@@ -142,7 +146,7 @@ Each repetition receives a **form score from 0 to 100**. The overall score is th
 | Hip position | 15% | Hip angle through the movement |
 | Bottom stability | 15% | How steady the knee angle stays at the bottom of the rep |
 
-**Bicep curl** is scored on elbow stability, torso control, total range of motion and tempo.
+**Bicep Curl** is scored on elbow stability, torso control, total range of motion and tempo.
 
 | Score | Verdict |
 |---|---|
@@ -197,7 +201,7 @@ The frontend uses no framework or build step. The backend uses Node.js built-in 
 | **localStorage** | `ff_settings` | History filter and the exercise chosen on the Insights page |
 | **sessionStorage** | `ff_flash` | One-time pop-up message passed between pages |
 
-Both database schemas relate workouts to users and rep results to workouts. They enforce score, exercise, length, and ownership constraints, and index workout history by owner and date. The `video_assets` table stores video metadata and a private storage key; video bytes are not stored in PostgreSQL. Guest sessions receive a private server-side owner ID; signing in adopts that browser's guest workouts into the account.
+Both database schemas relate workouts to users and rep results to workouts. They enforce score, exercise, length, and ownership constraints, and index workout history by owner and date. `details_json` stores session-level movement measurements and `metrics_json` stores per-rep measurements. The `video_assets` table stores video metadata and a private storage key; video bytes are not stored in PostgreSQL. Guest sessions receive a private server-side owner ID; signing in adopts that browser's guest workouts into the account.
 
 The app uses SQLite for a simple local run. Set `DATABASE_URL` to a PostgreSQL connection URI to make the Node.js API use PostgreSQL instead. Keep the URI in `.env` on the server and out of browser code and source control.
 
@@ -243,7 +247,8 @@ Workout creation and signup return `201`; reads, updates, Google sign-in, and le
 | `POST` | `/api/auth/login` | Verify credentials and create a session |
 | `POST` | `/api/auth/google` | Verify a Google ID token server-side |
 | `GET` | `/api/auth/me` | Read the current account |
-| `GET` | `/api/admin/users` | Teacher-only view of registered users and saved workout records |
+| `GET` | `/api/admin/users` | Teacher-only user list with saved-workout and repetition counts |
+| `GET` | `/api/admin/users/:id/workouts` | Teacher-only workout details for one expanded user |
 | `PATCH` | `/api/admin/users/:id` | Teacher-only update of a user's name or email |
 | `DELETE` | `/api/admin/users/:id` | Teacher-only deletion of another user's account and associated data |
 | `POST` | `/api/auth/logout` | Revoke the current session |
@@ -311,6 +316,8 @@ FitnessAI/
 ├── script.js            # Analyzer controller
 ├── state.js             # Shared analyzer state
 ├── constants.js
+├── exercise-config.json # Shared exercise IDs, names, modes and readiness
+├── exercise-metrics.js # Shared labels and formatting for saved measurements
 ├── db.js                # Frontend API client and legacy data migration
 ├── server/
 │   ├── app.cjs           # REST API and static-file server
@@ -325,6 +332,7 @@ FitnessAI/
 ├── auth.js              # Login / signup / account logic
 ├── nav-auth.js          # Navbar login state + pop-up messages
 ├── core/                # Pose model setup, video processing, drawing
+├── detection/exercises/ # Five BETA exercise-specific state machines and metrics
 ├── detection/           # Rep detection and side-view check
 ├── analysis/            # Per-rep form analysis
 ├── geometry/            # Angle calculation
@@ -396,7 +404,10 @@ The layout adapts at three main breakpoints (about 1200px, 950px and 600px). On 
 - Insights are calculated from your saved sessions, so they need a few workouts (ideally on different days) to be meaningful. The coach summary is written from rules and templates, not machine learning.
 - Clearing site data removes the public profile/settings cache and the browser's session cookie; account and workout records remain in the configured server database.
 - Analysis works best with a clear **side-view** video where the whole body is visible.
-- Only squats and bicep curls are supported; other exercises on the page are marked "Coming soon".
+- Push-up, lunge, deadlift and shoulder-press repetitions are estimated from 2D landmarks and documented angle thresholds. Test representative videos from the recommended view before relying on counts; no real-video validation set or accuracy percentage is claimed.
+- New exercise detectors do not generate form scores until exercise-specific scoring has been calibrated and validated. Plank stores valid and best uninterrupted hold seconds with a 0 repetition count.
+- A single RGB camera cannot estimate 3D balance, external weight, joint load, spinal load, or guarantee exercise safety. Use the on-screen cues as movement estimates, not medical advice.
+- Automatic exercise recognition is an untrained, unvalidated rule prototype. It displays no probability or accuracy percentage and always requires user confirmation; see [the labelled-data and evaluation plan](docs/exercise-classifier-data.md).
 - The numbers shown in the home-page previews are sample data.
 
 ---

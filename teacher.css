@@ -107,6 +107,9 @@
 .teacher-reps > summary, .teacher-rep > summary { padding: 12px 0; color: var(--green); font-size: 13px; font-weight: 800; cursor: pointer; }
 .teacher-rep { padding: 0 12px; border-radius: 12px; background: #fff; }
 .teacher-rep dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding: 6px 0 14px; }
+.teacher-exercise-measurements { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; margin: 10px 0; }
+.teacher-exercise-measurements > div { min-width: 0; padding: 9px 10px; border-radius: 10px; background: #fff; }
+.teacher-workout-details { margin: 14px 0; }
 .teacher-feedback { padding-bottom: 14px; color: var(--text-muted); font-size: 13px; }
 .teacher-feedback ul { padding-left: 20px; }
 .teacher-feedback li { margin-top: 4px; }
