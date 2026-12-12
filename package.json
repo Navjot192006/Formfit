@@ -8,6 +8,7 @@
     "start": "node --env-file-if-exists=.env server/app.cjs",
     "create:teacher": "node --env-file-if-exists=.env server/create-teacher.cjs",
     "migrate:postgres": "node --env-file-if-exists=.env server/migrate-sqlite-to-postgres.cjs",
+    "migrate:planner": "node --env-file-if-exists=.env server/migrate-planner.cjs",
     "test": "node --test"
   },
   "engines": {

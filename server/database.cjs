@@ -6,6 +6,85 @@ const { DatabaseSync } = require("node:sqlite");
 const { exercises: EXERCISES } = require("../exercise-config.json");
 const EXERCISE_IDS = EXERCISES.map(({ id }) => id);
 const EXERCISE_CHECK_SQL = EXERCISE_IDS.map((id) => `'${id.replaceAll("'", "''")}'`).join(", ");
+const LIBRARY_EXERCISE_IDS = require("../exercise-library.json").exercises.map(({ id }) => id);
+const LIBRARY_EXERCISE_CHECK_SQL = LIBRARY_EXERCISE_IDS.map((id) => `'${id.replaceAll("'", "''")}'`).join(", ");
+const FITNESS_GOAL_SQL = "'muscle-gain', 'fat-loss', 'general-fitness', 'strength', 'endurance', 'flexibility'";
+const EXPERIENCE_SQL = "'beginner', 'intermediate', 'advanced'";
+const PLANNER_SCHEMA = [
+    "CREATE TABLE IF NOT EXISTS user_fitness_profiles (",
+    " user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,",
+    ` fitness_goal TEXT NOT NULL CHECK (fitness_goal IN (${FITNESS_GOAL_SQL})),`,
+    ` experience_level TEXT NOT NULL CHECK (experience_level IN (${EXPERIENCE_SQL})),`,
+    " equipment TEXT NOT NULL DEFAULT '[]',",
+    " equipment_custom TEXT NOT NULL DEFAULT '' CHECK (length(equipment_custom) <= 80),",
+    " workout_days INTEGER NOT NULL CHECK (workout_days BETWEEN 2 AND 6),",
+    " duration_minutes INTEGER NOT NULL CHECK (duration_minutes IN (15, 30, 45, 60, 90)),",
+    " preferred_exercise_ids TEXT NOT NULL DEFAULT '[]',",
+    " avoided_exercise_ids TEXT NOT NULL DEFAULT '[]',",
+    " setting TEXT NOT NULL DEFAULT '' CHECK (setting IN ('', 'home', 'gym')),",
+    " created_at TEXT NOT NULL,",
+    " updated_at TEXT NOT NULL",
+    ");",
+    "CREATE TABLE IF NOT EXISTS exercise_plans (",
+    " id TEXT PRIMARY KEY,",
+    " user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,",
+    " name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 80),",
+    ` fitness_goal TEXT CHECK (fitness_goal IS NULL OR fitness_goal IN (${FITNESS_GOAL_SQL})),`,
+    ` experience_level TEXT CHECK (experience_level IS NULL OR experience_level IN (${EXPERIENCE_SQL})),`,
+    " creation_method TEXT NOT NULL CHECK (creation_method IN ('ai', 'manual')),",
+    " start_date TEXT NOT NULL,",
+    " end_date TEXT NOT NULL,",
+    " status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'active', 'archived')),",
+    " notes TEXT NOT NULL DEFAULT '' CHECK (length(notes) <= 400),",
+    " created_at TEXT NOT NULL,",
+    " updated_at TEXT NOT NULL,",
+    " UNIQUE (id, user_id)",
+    ");",
+    "CREATE INDEX IF NOT EXISTS idx_exercise_plans_user_status ON exercise_plans(user_id, status, start_date DESC);",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_exercise_plans_one_active ON exercise_plans(user_id) WHERE status = 'active';",
+    "CREATE TABLE IF NOT EXISTS planned_workout_days (",
+    " id TEXT PRIMARY KEY,",
+    " plan_id TEXT NOT NULL,",
+    " user_id TEXT NOT NULL,",
+    " day_of_week INTEGER NOT NULL CHECK (day_of_week BETWEEN 0 AND 6),",
+    " is_rest_day INTEGER NOT NULL DEFAULT 0 CHECK (is_rest_day IN (0, 1)),",
+    " title TEXT NOT NULL DEFAULT '' CHECK (length(title) <= 40),",
+    " sort_order INTEGER NOT NULL DEFAULT 0 CHECK (sort_order BETWEEN 0 AND 6),",
+    " UNIQUE (plan_id, day_of_week),",
+    " UNIQUE (id, plan_id, user_id),",
+    " FOREIGN KEY (plan_id, user_id) REFERENCES exercise_plans(id, user_id) ON DELETE CASCADE",
+    ");",
+    "CREATE INDEX IF NOT EXISTS idx_planned_workout_days_plan ON planned_workout_days(plan_id);",
+    "CREATE TABLE IF NOT EXISTS planned_exercises (",
+    " id TEXT PRIMARY KEY,",
+    " day_id TEXT NOT NULL, plan_id TEXT NOT NULL, user_id TEXT NOT NULL,",
+    ` exercise_id TEXT NOT NULL CHECK (exercise_id IN (${LIBRARY_EXERCISE_CHECK_SQL})),`,
+    " sort_order INTEGER NOT NULL DEFAULT 0 CHECK (sort_order BETWEEN 0 AND 100),",
+    " sets INTEGER NOT NULL CHECK (sets BETWEEN 1 AND 20),",
+    " reps INTEGER CHECK (reps IS NULL OR reps BETWEEN 1 AND 100),",
+    " duration_seconds INTEGER CHECK (duration_seconds IS NULL OR duration_seconds BETWEEN 1 AND 7200),",
+    " rest_seconds INTEGER NOT NULL DEFAULT 60 CHECK (rest_seconds BETWEEN 0 AND 600),",
+    " notes TEXT NOT NULL DEFAULT '' CHECK (length(notes) <= 200),",
+    " CHECK (reps IS NOT NULL OR duration_seconds IS NOT NULL),",
+    " UNIQUE (id, plan_id, user_id),",
+    " UNIQUE (id, plan_id, user_id, exercise_id),",
+    " FOREIGN KEY (day_id, plan_id, user_id) REFERENCES planned_workout_days(id, plan_id, user_id) ON DELETE CASCADE",
+    ");",
+    "CREATE INDEX IF NOT EXISTS idx_planned_exercises_day ON planned_exercises(day_id, sort_order);",
+    "CREATE TABLE IF NOT EXISTS exercise_completions (",
+    " id TEXT PRIMARY KEY,",
+    " user_id TEXT NOT NULL, plan_id TEXT NOT NULL, planned_exercise_id TEXT NOT NULL,",
+    " exercise_id TEXT NOT NULL CHECK (length(exercise_id) BETWEEN 1 AND 80),",
+    " workout_id TEXT REFERENCES workouts(id) ON DELETE SET NULL,",
+    " source TEXT NOT NULL CHECK (source IN ('analyzer', 'manual')),",
+    " completed_at TEXT NOT NULL,",
+    " UNIQUE (planned_exercise_id),",
+    " FOREIGN KEY (plan_id, user_id) REFERENCES exercise_plans(id, user_id) ON DELETE CASCADE,",
+    " FOREIGN KEY (planned_exercise_id, plan_id, user_id, exercise_id) REFERENCES planned_exercises(id, plan_id, user_id, exercise_id) ON DELETE RESTRICT",
+    ");",
+    "CREATE INDEX IF NOT EXISTS idx_exercise_completions_user ON exercise_completions(user_id, completed_at DESC);",
+    "CREATE INDEX IF NOT EXISTS idx_exercise_completions_workout ON exercise_completions(workout_id);"
+].join("\n");
 
 function openDatabase(filename) {
     if (filename === undefined && process.env.DATABASE_URL) {
@@ -363,4 +442,34 @@ function createDatabaseStore(database) {
     };
 }
 
-module.exports = { openDatabase, createDatabaseStore };
+function migratePlanner(database) {
+    if (database?.__formfitPostgres) return migratePlannerPostgres(database.pool);
+    database.exec("BEGIN IMMEDIATE");
+    try {
+        if (database.prepare("SELECT 1 FROM schema_migrations WHERE version = 3").get()) {
+            database.exec("COMMIT"); return false;
+        }
+        database.exec(PLANNER_SCHEMA);
+        database.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (3, ?)").run(new Date().toISOString());
+        database.exec("COMMIT");
+        return true;
+    } catch (error) { database.exec("ROLLBACK"); throw error; }
+}
+
+async function migratePlannerPostgres(pool) {
+    const connection = await pool.connect();
+    try {
+        await connection.query("BEGIN");
+        const applied = await connection.query("SELECT 1 FROM schema_migrations WHERE version = 3");
+        if (applied.rowCount) { await connection.query("COMMIT"); return false; }
+        await connection.query(PLANNER_SCHEMA);
+        await connection.query("INSERT INTO schema_migrations(version, applied_at) VALUES (3, NOW())");
+        await connection.query("COMMIT");
+        return true;
+    } catch (error) {
+        await connection.query("ROLLBACK");
+        throw error;
+    } finally { connection.release(); }
+}
+
+module.exports = { openDatabase, createDatabaseStore, migratePlanner, migratePlannerPostgres, PLANNER_SCHEMA, POSTGRES_SCHEMA };

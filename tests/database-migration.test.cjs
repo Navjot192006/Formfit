@@ -6,7 +6,8 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { DatabaseSync } = require("node:sqlite");
-const { openDatabase } = require("../server/database.cjs");
+const { openDatabase, migratePlanner, migratePlannerPostgres, PLANNER_SCHEMA, POSTGRES_SCHEMA } = require("../server/database.cjs");
+const { parseArgs, safePostgresHost, runPlannerMigration, main: runPlannerCommand } = require("../server/migrate-planner.cjs");
 
 test("SQLite migration expands exercises and duration fields without losing existing rows", () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "formfit-migration-"));
@@ -61,11 +62,195 @@ test("SQLite migration expands exercises and duration fields without losing exis
         assert.equal(plank.best_hold_seconds, 18);
         assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
         assert.deepEqual(db.prepare("SELECT version FROM schema_migrations ORDER BY version").all().map((row) => row.version), [1, 2]);
+        assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name = 'exercise_plans'").get(), undefined);
         db.close();
         db = openDatabase(filename);
         assert.equal(db.prepare("SELECT COUNT(*) AS count FROM workouts").get().count, 2);
+        assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name = 'exercise_plans'").get(), undefined);
     } finally {
         db.close();
         fs.rmSync(folder, { recursive: true, force: true });
     }
+});
+
+test("planner tables store plans without changing analyzer workouts or allowing duplicate completions", () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "formfit-planner-schema-"));
+    const filename = path.join(folder, "planner.sqlite");
+    const db = openDatabase(filename);
+    try {
+        migratePlanner(db);
+        const now = "2026-12-12T00:00:00.000Z";
+        db.prepare("INSERT INTO users (id, name, email, created_at) VALUES (?, ?, ?, ?)")
+            .run("u1", "Test User", "planner@example.test", now);
+        db.prepare(`INSERT INTO workouts (id, user_id, date, exercise, rep_count) VALUES (?, ?, ?, ?, ?)`)
+            .run("w-existing", "u1", now, "squat", 3);
+
+        db.prepare(`INSERT INTO user_fitness_profiles (
+            user_id, fitness_goal, experience_level, equipment, workout_days, duration_minutes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
+            "u1", "strength", "beginner", '["dumbbells"]', 3, 45, now, now
+        );
+
+        db.prepare(`INSERT INTO exercise_plans (
+            id, user_id, name, creation_method, start_date, end_date, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+            "plan-1", "u1", "Week 1", "manual", "2026-12-07", "2026-12-13", "active", now, now
+        );
+
+        assert.throws(() => {
+            db.prepare(`INSERT INTO exercise_plans (
+                id, user_id, name, creation_method, start_date, end_date, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+                "plan-2", "u1", "Week 2", "ai", "2026-12-14", "2026-12-20", "active", now, now
+            );
+        });
+
+        db.prepare(`INSERT INTO planned_workout_days (id, plan_id, user_id, day_of_week, is_rest_day, title, sort_order)
+            VALUES (?, ?, ?, ?, ?, ?, ?)`).run("day-mon", "plan-1", "u1", 0, 0, "Push", 0);
+        db.prepare(`INSERT INTO planned_exercises (id, day_id, plan_id, user_id, exercise_id, sort_order, sets, reps, rest_seconds)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run("pe-1", "day-mon", "plan-1", "u1", "squat", 0, 3, 12, 60);
+
+        db.prepare(`INSERT INTO exercise_completions (
+            id, user_id, plan_id, planned_exercise_id, exercise_id, workout_id, source, completed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
+            "c1", "u1", "plan-1", "pe-1", "squat", "w-existing", "analyzer", now
+        );
+
+        assert.throws(() => {
+            db.prepare(`INSERT INTO exercise_completions (
+                id, user_id, plan_id, planned_exercise_id, exercise_id, source, completed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
+                "c2", "u1", "plan-1", "pe-1", "squat", "manual", now
+            );
+        });
+
+        assert.throws(() => {
+            db.prepare("DELETE FROM planned_exercises WHERE id = ?").run("pe-1");
+        });
+
+        assert.equal(db.prepare("SELECT exercise FROM workouts WHERE id = 'w-existing'").get().exercise, "squat");
+        assert.equal(db.prepare("SELECT COUNT(*) AS count FROM workouts").get().count, 1);
+        assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+        db.prepare("DELETE FROM exercise_completions WHERE id = 'c1'").run();
+        assert.equal(db.prepare("SELECT COUNT(*) AS count FROM workouts WHERE id = 'w-existing'").get().count, 1);
+        assert.equal(migratePlanner(db), false);
+        assert.deepEqual(db.prepare("SELECT version FROM schema_migrations ORDER BY version").all().map((row) => row.version), [1, 2, 3]);
+    } finally {
+        db.close();
+        fs.rmSync(folder, { recursive: true, force: true });
+    }
+});
+
+test("planner migration rejects cross-user plan and exercise completion references", () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "formfit-planner-owner-"));
+    const db = openDatabase(path.join(folder, "owner.sqlite"));
+    try {
+        migratePlanner(db);
+        const now = new Date().toISOString();
+        for (const id of ["u1", "u2"]) db.prepare("INSERT INTO users (id, name, email, created_at) VALUES (?, ?, ?, ?)").run(id, "Test User", `${id}@example.test`, now);
+        db.prepare("INSERT INTO exercise_plans (id,user_id,name,creation_method,start_date,end_date,created_at,updated_at) VALUES ('p1','u1','Plan','manual','2026-12-07','2026-12-13',?,?)").run(now, now);
+        db.prepare("INSERT INTO planned_workout_days (id,plan_id,user_id,day_of_week) VALUES ('d1','p1','u1',0)").run();
+        db.prepare("INSERT INTO planned_exercises (id,day_id,plan_id,user_id,exercise_id,sets,reps) VALUES ('e1','d1','p1','u1','squat',3,10)").run();
+        assert.throws(() => db.prepare("INSERT INTO exercise_completions (id,user_id,plan_id,planned_exercise_id,exercise_id,source,completed_at) VALUES ('c1','u2','p1','e1','squat','manual',?)").run(now));
+        assert.throws(() => db.prepare("INSERT INTO exercise_completions (id,user_id,plan_id,planned_exercise_id,exercise_id,source,completed_at) VALUES ('c2','u1','p1','missing','squat','manual',?)").run(now));
+    } finally { db.close(); fs.rmSync(folder, { recursive: true, force: true }); }
+});
+
+test("failed SQLite planner migration rolls back its tables and version", () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "formfit-planner-rollback-"));
+    const db = openDatabase(path.join(folder, "rollback.sqlite"));
+    try {
+        db.exec("CREATE TRIGGER reject_planner_version BEFORE INSERT ON schema_migrations WHEN NEW.version = 3 BEGIN SELECT RAISE(ABORT, 'forced migration failure'); END;");
+        assert.throws(() => migratePlanner(db));
+        assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='exercise_plans'").get(), undefined);
+        assert.equal(db.prepare("SELECT 1 FROM schema_migrations WHERE version=3").get(), undefined);
+    } finally { db.close(); fs.rmSync(folder, { recursive: true, force: true }); }
+});
+
+test("PostgreSQL planner migration is transactional and startup schema excludes planner DDL", async () => {
+    assert.doesNotMatch(POSTGRES_SCHEMA, /CREATE TABLE IF NOT EXISTS exercise_plans/i);
+    assert.match(PLANNER_SCHEMA, /FOREIGN KEY \(planned_exercise_id, plan_id, user_id, exercise_id\)/);
+    const calls = [];
+    const pool = { async connect() { return { async query(sql) { calls.push(sql); if (sql.includes("SELECT 1")) return { rowCount: 0 }; return { rowCount: 1 }; }, release() {} }; } };
+    assert.equal(await migratePlannerPostgres(pool), true);
+    assert.ok(calls.includes("BEGIN"));
+    assert.ok(calls.includes("COMMIT"));
+    assert.ok(calls.some((sql) => sql.includes("VALUES (3, NOW())")));
+    const failedCalls = [];
+    const failingPool = { async connect() { return { async query(sql) { failedCalls.push(sql); if (sql === PLANNER_SCHEMA) throw new Error("forced PostgreSQL DDL failure"); if (sql.includes("SELECT 1")) return { rowCount: 0 }; return { rowCount: 1 }; }, release() {} }; } };
+    await assert.rejects(migratePlannerPostgres(failingPool), /forced PostgreSQL DDL failure/);
+    assert.ok(failedCalls.includes("ROLLBACK"));
+    assert.equal(failedCalls.some((sql) => sql.includes("VALUES (3, NOW())")), false);
+});
+
+test("planner command requires an explicit valid target and PostgreSQL confirmation", () => {
+    assert.throws(() => parseArgs([]), /exactly one target/);
+    assert.throws(() => parseArgs(["--target=remote"]), /Invalid target/);
+    assert.throws(() => parseArgs(["--target=postgres"]), /confirm-postgres/);
+    assert.throws(() => parseArgs(["--target=sqlite", "--confirm-postgres"]), /Do not use/);
+    assert.deepEqual(parseArgs(["--target=sqlite"]), { target: "sqlite" });
+    assert.deepEqual(parseArgs(["--target=postgres", "--confirm-postgres"]), { target: "postgres" });
+});
+
+test("planner command accepts a non-empty custom SQLite path and rejects invalid path arguments", async () => {
+    const selectedPath = "C:\\temp\\formfit-planner-test.sqlite";
+    assert.deepEqual(parseArgs(["--target=sqlite", `--db-path=${selectedPath}`]), {
+        target: "sqlite",
+        dbPath: selectedPath
+    });
+    assert.throws(() => parseArgs(["--target=sqlite", "--db-path="]), /non-empty path/);
+    assert.throws(() => parseArgs(["--target=sqlite", "--db-path=   "]), /non-empty path/);
+    assert.throws(() => parseArgs(["--target=sqlite", "--db-path=one", "--db-path=two"]), /only once/);
+    assert.throws(() => parseArgs(["--target=postgres", "--confirm-postgres", "--db-path=local.sqlite"]), /only be used/);
+
+    let openedPath;
+    await runPlannerCommand(["--target=sqlite", `--db-path=${selectedPath}`], {}, {
+        openSqlite: (filename) => {
+            openedPath = filename;
+            return { exec() {}, close() {} };
+        },
+        migrateSqlite: () => true,
+        log() {}
+    });
+    assert.equal(openedPath, selectedPath);
+});
+
+test("planner command requires PostgreSQL configuration and prints only its host", async () => {
+    let poolCreated = false;
+    await assert.rejects(runPlannerMigration({ target: "postgres", confirmPostgres: true }, {
+        createPool() { poolCreated = true; }
+    }), /DATABASE_URL is not configured/);
+    assert.equal(poolCreated, false);
+
+    const messages = [];
+    let ended = false;
+    await runPlannerMigration({
+        target: "postgres", confirmPostgres: true,
+        databaseUrl: "postgresql://private-user:secret-pass@db.example.test:5432/formfit"
+    }, {
+        log: (message) => messages.push(message),
+        createPool: () => ({ end: async () => { ended = true; } }),
+        migratePostgres: async () => true
+    });
+    assert.deepEqual(messages, ["PostgreSQL migration target host: db.example.test"]);
+    assert.equal(messages.join(" ").includes("secret-pass"), false);
+    assert.equal(ended, true);
+    assert.equal(safePostgresHost("postgresql://u:p@localhost/db"), "localhost");
+});
+
+test("planner command cleans up SQLite and PostgreSQL handles after migration failure", async () => {
+    let sqliteClosed = false;
+    await assert.rejects(runPlannerMigration({ target: "sqlite", sqlitePath: "isolated-test-db" }, {
+        openSqlite: () => ({ exec() {}, close() { sqliteClosed = true; } }),
+        migrateSqlite: () => { throw new Error("sqlite failure"); }
+    }), /sqlite failure/);
+    assert.equal(sqliteClosed, true);
+
+    let poolEnded = false;
+    await assert.rejects(runPlannerMigration({ target: "postgres", confirmPostgres: true, databaseUrl: "postgresql://user:pass@localhost/db" }, {
+        log() {},
+        createPool: () => ({ end: async () => { poolEnded = true; } }),
+        migratePostgres: async () => { throw new Error("postgres failure"); }
+    }), /postgres failure/);
+    assert.equal(poolEnded, true);
 });
