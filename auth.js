@@ -13,6 +13,7 @@ import {
     deleteAccount,
     getWorkouts
 } from "./db.js";
+import { postLoginDestination } from "./planner-access.js";
 
 const $ = (id) => document.getElementById(id);
 const page = document.body.dataset.page;
@@ -154,7 +155,8 @@ if (page === "login") {
                 time: Date.now()
             }));
 
-            location.assign(account.role === "teacher" ? "coach-hub.html" : nextPage());
+            const requestedNext = new URLSearchParams(location.search).get("next");
+            location.assign(postLoginDestination(account.role, requestedNext));
         } catch (err) {
             say(msg, err.message);
             busy(btn, false, "Log in");

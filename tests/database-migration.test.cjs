@@ -6,7 +6,16 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { DatabaseSync } = require("node:sqlite");
-const { openDatabase, migratePlanner, migratePlannerPostgres, PLANNER_SCHEMA, POSTGRES_SCHEMA } = require("../server/database.cjs");
+const {
+    openDatabase,
+    migratePlanner,
+    migratePlannerPostgres,
+    migrateDiet,
+    migrateDietPostgres,
+    DIET_SCHEMA,
+    PLANNER_SCHEMA,
+    POSTGRES_SCHEMA
+} = require("../server/database.cjs");
 const { parseArgs, safePostgresHost, runPlannerMigration, main: runPlannerCommand } = require("../server/migrate-planner.cjs");
 
 test("SQLite migration expands exercises and duration fields without losing existing rows", () => {
@@ -63,10 +72,12 @@ test("SQLite migration expands exercises and duration fields without losing exis
         assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
         assert.deepEqual(db.prepare("SELECT version FROM schema_migrations ORDER BY version").all().map((row) => row.version), [1, 2]);
         assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name = 'exercise_plans'").get(), undefined);
+        assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name = 'diet_plans'").get(), undefined);
         db.close();
         db = openDatabase(filename);
         assert.equal(db.prepare("SELECT COUNT(*) AS count FROM workouts").get().count, 2);
         assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name = 'exercise_plans'").get(), undefined);
+        assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name = 'diet_plans'").get(), undefined);
     } finally {
         db.close();
         fs.rmSync(folder, { recursive: true, force: true });
@@ -167,6 +178,80 @@ test("failed SQLite planner migration rolls back its tables and version", () => 
     } finally { db.close(); fs.rmSync(folder, { recursive: true, force: true }); }
 });
 
+test("SQLite diet migration version 4 is explicit, owner-scoped, and preserves planner/workout data", () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "formfit-diet-migration-"));
+    const db = openDatabase(path.join(folder, "diet.sqlite"));
+    try {
+        assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='diet_plans'").get(), undefined);
+        migratePlanner(db);
+        db.prepare("INSERT INTO users (id, name, email, created_at) VALUES (?, ?, ?, ?)")
+            .run("diet-user", "Diet User", "diet@example.test", new Date().toISOString());
+        db.prepare("INSERT INTO workouts (id,user_id,date,exercise,rep_count) VALUES (?,?,?,?,?)")
+            .run("diet-workout", "diet-user", new Date().toISOString(), "squat", 1);
+        assert.equal(migrateDiet(db), true);
+        assert.equal(migrateDiet(db), false);
+        assert.deepEqual(db.prepare("SELECT version FROM schema_migrations ORDER BY version").all().map(({ version }) => version), [1, 2, 3, 4]);
+        const columns = db.prepare("PRAGMA table_info(diet_plans)").all().map(({ name }) => name);
+        assert.deepEqual(columns, ["id", "user_id", "content_hash", "plan_json", "created_at"]);
+        assert.equal(db.prepare("SELECT COUNT(*) AS count FROM workouts").get().count, 1);
+        assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+
+        const insert = db.prepare("INSERT INTO diet_plans (id,user_id,content_hash,plan_json,created_at) VALUES (?,?,?,?,?)");
+        insert.run("dp1", "diet-user", "a".repeat(64), '{"period":"one-day"}', "2026-12-13T00:00:00.000Z");
+        assert.throws(() => insert.run("dp2", "diet-user", "a".repeat(64), '{"period":"one-day"}', "2026-12-13T00:00:00.000Z"));
+        assert.throws(() => insert.run("dp3", "other-user", "b".repeat(64), '{"period":"one-day"}', "2026-12-13T00:00:00.000Z"));
+        assert.equal(db.prepare("SELECT COUNT(*) AS count FROM diet_plans WHERE user_id = ?").get("diet-user").count, 1);
+        db.prepare("DELETE FROM users WHERE id = ?").run("diet-user");
+        assert.equal(db.prepare("SELECT COUNT(*) AS count FROM diet_plans").get().count, 0);
+        assert.equal(db.prepare("SELECT COUNT(*) AS count FROM workouts").get().count, 0);
+    } finally { db.close(); fs.rmSync(folder, { recursive: true, force: true }); }
+});
+
+test("diet migration requires planner version 3 and rolls back its DDL and version 4 on failure", () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "formfit-diet-rollback-"));
+    const db = openDatabase(path.join(folder, "diet-rollback.sqlite"));
+    try {
+        assert.throws(() => migrateDiet(db), /version 3 must be applied/);
+        assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='diet_plans'").get(), undefined);
+        migratePlanner(db);
+        db.exec("CREATE TRIGGER reject_diet_version BEFORE INSERT ON schema_migrations WHEN NEW.version = 4 BEGIN SELECT RAISE(ABORT, 'forced diet migration failure'); END;");
+        assert.throws(() => migrateDiet(db));
+        assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='diet_plans'").get(), undefined);
+        assert.equal(db.prepare("SELECT 1 FROM schema_migrations WHERE version=4").get(), undefined);
+        assert.deepEqual(db.prepare("SELECT version FROM schema_migrations ORDER BY version").all().map(({ version }) => version), [1, 2, 3]);
+    } finally { db.close(); fs.rmSync(folder, { recursive: true, force: true }); }
+});
+
+test("PostgreSQL diet migration is explicit, transactional, and absent from normal startup schema", async () => {
+    assert.doesNotMatch(POSTGRES_SCHEMA, /CREATE TABLE IF NOT EXISTS diet_plans/i);
+    assert.match(DIET_SCHEMA, /UNIQUE \(user_id, content_hash\)/);
+    assert.match(DIET_SCHEMA, /REFERENCES users\(id\) ON DELETE CASCADE/);
+    const calls = [];
+    const pool = { async connect() { return { async query(sql) {
+        calls.push(sql);
+        if (sql.includes("version = 3")) return { rowCount: 1 };
+        if (sql.includes("version = 4")) return { rowCount: 0 };
+        return { rowCount: 1 };
+    }, release() {} }; } };
+    assert.equal(await migrateDietPostgres(pool), true);
+    assert.ok(calls.includes("BEGIN"));
+    assert.ok(calls.includes(DIET_SCHEMA));
+    assert.ok(calls.some((sql) => sql.includes("VALUES (4, NOW())")));
+    assert.ok(calls.includes("COMMIT"));
+
+    const failedCalls = [];
+    const failingPool = { async connect() { return { async query(sql) {
+        failedCalls.push(sql);
+        if (sql.includes("version = 3")) return { rowCount: 1 };
+        if (sql.includes("version = 4")) return { rowCount: 0 };
+        if (sql === DIET_SCHEMA) throw new Error("forced PostgreSQL diet DDL failure");
+        return { rowCount: 1 };
+    }, release() {} }; } };
+    await assert.rejects(migrateDietPostgres(failingPool), /forced PostgreSQL diet DDL failure/);
+    assert.ok(failedCalls.includes("ROLLBACK"));
+    assert.equal(failedCalls.some((sql) => sql.includes("VALUES (4, NOW())")), false);
+});
+
 test("PostgreSQL planner migration is transactional and startup schema excludes planner DDL", async () => {
     assert.doesNotMatch(POSTGRES_SCHEMA, /CREATE TABLE IF NOT EXISTS exercise_plans/i);
     assert.match(PLANNER_SCHEMA, /FOREIGN KEY \(planned_exercise_id, plan_id, user_id, exercise_id\)/);
@@ -190,6 +275,21 @@ test("planner command requires an explicit valid target and PostgreSQL confirmat
     assert.throws(() => parseArgs(["--target=sqlite", "--confirm-postgres"]), /Do not use/);
     assert.deepEqual(parseArgs(["--target=sqlite"]), { target: "sqlite" });
     assert.deepEqual(parseArgs(["--target=postgres", "--confirm-postgres"]), { target: "postgres" });
+    assert.deepEqual(parseArgs(["--target=sqlite", "--migration=diet"]), { target: "sqlite", migration: "diet" });
+    assert.throws(() => parseArgs(["--target=sqlite", "--migration=unknown"]), /Invalid migration/);
+});
+
+test("diet migration CLI reuses explicit target safety and selects migration version 4", async () => {
+    let selectedMigration = "";
+    let openedPath = "";
+    const result = await runPlannerMigration({ target: "sqlite", migration: "diet", sqlitePath: "isolated-diet.sqlite" }, {
+        openSqlite: (filename) => { openedPath = filename; return { exec() {}, close() {} }; },
+        migrateDiet: () => { selectedMigration = "diet"; return true; }
+    });
+    assert.equal(result, true);
+    assert.equal(openedPath, "isolated-diet.sqlite");
+    assert.equal(selectedMigration, "diet");
+    await assert.rejects(runPlannerMigration({ target: "postgres", migration: "diet" }, {}), /confirm-postgres/);
 });
 
 test("planner command accepts a non-empty custom SQLite path and rejects invalid path arguments", async () => {

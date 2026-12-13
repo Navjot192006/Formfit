@@ -5,9 +5,33 @@
 const CURRENT_USER_KEY = "ff_current_user";
 const SETTINGS_KEY = "ff_settings";
 
-const API_ROOT = location.port === "5500"
-    ? `${location.protocol}//${location.hostname}:5501/api`
-    : "https://formfit-mp8d.onrender.com/api";
+function resolveApiRoot() {
+    const configuredRoot = globalThis.FORMFIT_API_BASE_URL;
+    if (typeof configuredRoot === "string" && configuredRoot.trim()) {
+        const parsed = new URL(configuredRoot.trim(), location.href);
+        if (!new Set(["http:", "https:"]).has(parsed.protocol) || parsed.search || parsed.hash || parsed.username || parsed.password) {
+            throw new Error("FORMFIT_API_BASE_URL must be an HTTP(S) API base URL without a query or fragment.");
+        }
+        const path = parsed.pathname.replace(/\/+$/, "");
+        return `${parsed.origin}${path.endsWith("/api") ? path : `${path}/api`}`;
+    }
+
+    if (location.port === "5500") {
+        return `${location.protocol}//${location.hostname}:5501/api`;
+    }
+
+    // npm start serves both the site and API on port 5501. Keep those requests
+    // local instead of silently sending a local session to the hosted fallback.
+    if (location.port === "5501" && ["localhost", "127.0.0.1", "::1"].includes(location.hostname)) {
+        return `${location.protocol}//${location.host}/api`;
+    }
+
+    // Backward-compatible default for existing static deployments. New
+    // deployments can set FORMFIT_API_BASE_URL in api-config.js.
+    return "https://formfit-mp8d.onrender.com/api";
+}
+
+const API_ROOT = resolveApiRoot();
 
 
 export class ApiError extends Error {
@@ -281,15 +305,29 @@ export async function updateProfile({ name, email, newPassword }) {
     return result.user;
 }
 
+export async function getFitnessProfile() {
+    const result = await request("/planner/profile");
+    return result.profile;
+}
+
+export async function updateFitnessProfile(changes) {
+    const result = await request("/planner/profile", {
+        method: "PATCH",
+        body: JSON.stringify(changes)
+    });
+    return result.profile;
+}
+
 export async function deleteAccount() {
     await request("/auth/account", { method: "DELETE" });
     cacheUser(null);
 }
 
-export async function createWorkout(data) {
+export async function createWorkout(data, { idempotencyKey } = {}) {
     const result = await request("/workouts", {
         method: "POST",
-        body: JSON.stringify(data)
+        body: JSON.stringify(data),
+        ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {})
     });
     return result.workout;
 }
@@ -341,6 +379,80 @@ export async function deleteWorkout(id) {
 
 export async function deleteAllWorkouts() {
     const result = await request("/workouts", { method: "DELETE" });
+    return result.deleted;
+}
+
+export async function getExercisePlans({ status } = {}) {
+    const query = status ? `?status=${encodeURIComponent(status)}` : "";
+    const result = await request("/plans" + query);
+    return result.plans;
+}
+
+export async function generateExercisePlan(startDate) {
+    const result = await request("/plans/generate", {
+        method: "POST",
+        body: JSON.stringify(startDate ? { startDate } : {})
+    });
+    return { preview: result.preview, generation: result.generation };
+}
+
+export async function generateDietPlan({ dietaryPreference, allergies } = {}) {
+    const result = await request("/diet/generate", {
+        method: "POST",
+        body: JSON.stringify({ dietaryPreference, allergies })
+    });
+    return { preview: result.preview, generation: result.generation };
+}
+
+export async function getSavedDietPlans() {
+    const result = await request("/diet/plans");
+    return result.plans;
+}
+
+export async function saveApprovedDietPlan(preview) {
+    const result = await request("/diet/plans", {
+        method: "POST",
+        body: JSON.stringify({ approved: true, preview })
+    });
+    return result.plan;
+}
+
+export async function createExercisePlan(data) {
+    const result = await request("/plans", {
+        method: "POST",
+        body: JSON.stringify(data)
+    });
+    return result.plan;
+}
+
+export async function getExercisePlan(id) {
+    const result = await request("/plans/" + encodeURIComponent(id));
+    return result.plan;
+}
+
+export async function updateExercisePlan(id, changes) {
+    const result = await request("/plans/" + encodeURIComponent(id), {
+        method: "PATCH",
+        body: JSON.stringify(changes)
+    });
+    return result.plan;
+}
+
+export async function completePlannedExercise(planId, plannedExerciseId, { source, workoutId } = {}) {
+    const body = { source };
+    if (workoutId !== undefined) body.workout_id = workoutId;
+    const result = await request(
+        "/plans/" + encodeURIComponent(planId) + "/exercises/" + encodeURIComponent(plannedExerciseId) + "/completion",
+        { method: "POST", body: JSON.stringify(body) }
+    );
+    return result.completion;
+}
+
+export async function undoPlannedExerciseCompletion(planId, plannedExerciseId) {
+    const result = await request(
+        "/plans/" + encodeURIComponent(planId) + "/exercises/" + encodeURIComponent(plannedExerciseId) + "/completion",
+        { method: "DELETE" }
+    );
     return result.deleted;
 }
 

@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#0C2C47">
+    <title>Exercise Planner | FormFit</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,700;1,9..144,400&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="planner.css">
+</head>
+<body data-page="planner">
+    <header class="site-header">
+        <nav class="navbar" aria-label="Main navigation">
+            <div class="barbell">
+                <div class="bb-end bb-end-left" aria-hidden="true"><span class="bb-tip"></span><span class="bb-plate bb-plate-teal"></span><span class="bb-plate bb-plate-red"></span></div>
+                <div class="bb-bar">
+                    <span class="bb-grip" aria-hidden="true"></span>
+                    <a href="index.html" class="brand" aria-label="FormFit home"><strong>FormFit</strong></a>
+                    <span class="bb-grip" aria-hidden="true"></span>
+                    <div class="nav-links">
+                        <a href="index.html#analyzer">Analyzer</a>
+                        <a href="index.html#how-it-works">How It Works</a>
+                        <a href="history.html">History</a>
+                    </div>
+                    <span class="bb-grip" aria-hidden="true"></span>
+                    <a href="index.html#analyzer" class="nav-cta"><span class="nav-cta-text">Analyze Form</span><span class="nav-cta-arrow">→</span></a>
+                    <button class="nav-menu-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false" aria-controls="mobileNav"><span></span><span></span><span></span></button>
+                    <span class="bb-grip" aria-hidden="true"></span>
+                </div>
+                <div class="bb-end bb-end-right" aria-hidden="true"><span class="bb-tip"></span><span class="bb-plate bb-plate-teal"></span><span class="bb-plate bb-plate-red"></span></div>
+            </div>
+        </nav>
+        <div class="mobile-nav" id="mobileNav" aria-hidden="true" inert>
+            <div class="mobile-nav-inner">
+                <div class="mobile-nav-links">
+                    <a href="index.html#analyzer"><span>Analyzer</span><span>→</span></a>
+                    <a href="index.html#how-it-works"><span>How It Works</span><span>→</span></a>
+                    <a href="history.html"><span>History</span><span>→</span></a>
+                </div>
+                <a href="index.html#analyzer" class="mobile-nav-cta">Analyze Form <span>→</span></a>
+            </div>
+        </div>
+    </header>
+
+    <main class="planner-page">
+        <section class="planner-hero">
+            <div>
+                <p class="eyebrow">YOUR TRAINING, WITH A PLAN</p>
+                <h1>Make a week that <em>works for you.</em></h1>
+                <p>Set your preferences, build a balanced week, and keep your plans together in one place.</p>
+            </div>
+            <div class="planner-hero-mark" aria-hidden="true"><span>7</span><small>days<br>at a time</small></div>
+        </section>
+
+        <section class="planner-gate" id="plannerGate" hidden>
+            <div class="planner-gate-icon" aria-hidden="true">↗</div>
+            <div><p class="eyebrow">SIGN IN REQUIRED</p><h2>Your plans belong to your account.</h2><p>Sign in to set your fitness profile and save a weekly exercise plan.</p></div>
+            <a class="planner-button planner-button-primary" id="plannerLoginLink" href="login.html?next=planner.html">Sign in to continue <span>→</span></a>
+        </section>
+
+        <div class="planner-app" id="plannerApp" hidden>
+            <div class="planner-tabs" role="tablist" aria-label="Planner sections">
+                <button type="button" class="planner-tab is-active" id="profileTab" role="tab" aria-selected="true" aria-controls="profilePanel">Fitness profile</button>
+                <button type="button" class="planner-tab" id="plansTab" role="tab" aria-selected="false" aria-controls="plansPanel">Weekly plans</button>
+                <button type="button" class="planner-tab" id="dietTab" role="tab" aria-selected="false" aria-controls="dietPanel">Indian diet planner</button>
+            </div>
+            <p id="plannerStatus" class="planner-status" role="status" aria-live="polite" hidden></p>
+
+            <section class="planner-panel" id="profilePanel" role="tabpanel" aria-labelledby="profileTab">
+                <div class="planner-section-heading"><div><p class="eyebrow">A LITTLE ABOUT YOUR TRAINING</p><h2>Fitness profile</h2><p>These preferences help shape your manual weekly plans.</p></div></div>
+                <form id="profileForm" class="planner-card planner-form">
+                    <div class="planner-field-grid">
+                        <label class="planner-field"><span>Fitness goal</span><select name="fitnessGoal" id="profileGoal" required></select></label>
+                        <label class="planner-field"><span>Experience level</span><select name="experienceLevel" id="profileExperience" required></select></label>
+                        <label class="planner-field"><span>Workout days per week</span><select name="workoutDays" id="profileDays" required></select></label>
+                        <label class="planner-field"><span>Workout duration</span><select name="durationMinutes" id="profileDuration" required></select></label>
+                        <label class="planner-field"><span>Setting <small>(optional)</small></span><select name="setting" id="profileSetting"><option value="">Choose later</option><option value="home">Home</option><option value="gym">Gym</option></select></label>
+                        <label class="planner-field"><span>Other equipment <small>(optional)</small></span><input name="equipmentCustom" id="profileEquipmentCustom" maxlength="80" placeholder="For example, a pull-up bar"></label>
+                    </div>
+                    <fieldset class="planner-choice-group"><legend>Available equipment</legend><p>Select all that you can use.</p><div id="equipmentChoices" class="planner-chip-list"></div></fieldset>
+                    <div class="planner-field-grid planner-exercise-prefs">
+                        <label class="planner-field"><span>Preferred exercises</span><select name="preferredExerciseIds" id="preferredExercises" multiple size="8" aria-describedby="exercisePreferenceHint"></select></label>
+                        <label class="planner-field"><span>Avoided exercises</span><select name="avoidedExerciseIds" id="avoidedExercises" multiple size="8" aria-describedby="exercisePreferenceHint"></select></label>
+                    </div>
+                    <p id="exercisePreferenceHint" class="planner-help">Use Ctrl (Windows) or Command (Mac) to select more than one. An exercise cannot be in both lists.</p>
+                    <div class="planner-form-actions"><button class="planner-button planner-button-primary" type="submit">Save fitness profile <span>→</span></button></div>
+                </form>
+            </section>
+
+            <section class="planner-panel" id="plansPanel" role="tabpanel" aria-labelledby="plansTab" hidden>
+                <div class="planner-section-heading planner-plans-heading"><div><p class="eyebrow">PLAN THE WEEK AHEAD</p><h2>Weekly exercise plans</h2><p>Build and revisit a seven-day schedule. Rest days count as part of the plan.</p></div><button type="button" class="planner-button planner-button-primary" id="newPlanButton">Create a plan <span>＋</span></button></div>
+                <section class="planner-card planner-generation-card" aria-labelledby="exerciseGenerateHeading">
+                    <div><p class="eyebrow">A PLAN BUILT FROM YOUR PROFILE</p><h3 id="exerciseGenerateHeading">Generate an exercise plan</h3><p>Use your saved goal, experience, equipment, workout days, and session length to create a seven-day preview.</p></div>
+                    <button type="button" class="planner-button planner-button-primary" id="generateExerciseButton">Generate Exercise Plan <span>→</span></button>
+                    <div id="exercisePreview" class="planner-generated-preview" hidden aria-live="polite"></div>
+                </section>
+                <div class="planner-plans-layout">
+                    <aside class="planner-card planner-plan-list-card" aria-label="Saved plans">
+                        <div class="planner-list-heading"><h3>Your plans</h3><label class="planner-filter"><span class="sr-only">Filter plans by status</span><select id="planStatusFilter"><option value="">All statuses</option><option value="draft">Draft</option><option value="active">Active</option><option value="archived">Archived</option></select></label></div>
+                        <div id="planList" class="planner-plan-list" aria-live="polite"></div>
+                    </aside>
+                    <section class="planner-card planner-plan-detail" id="planDetail" aria-label="Plan details">
+                        <div class="planner-empty"><span class="planner-empty-mark" aria-hidden="true">✳</span><h3>Choose a plan to get started</h3><p>Select a saved week or create a new plan. Your plan will show all seven days here.</p><button type="button" class="planner-button planner-button-secondary" data-action="new-plan">Create a weekly plan</button></div>
+                    </section>
+                </div>
+            </section>
+
+            <section class="planner-panel" id="dietPanel" role="tabpanel" aria-labelledby="dietTab" hidden>
+                <div class="planner-section-heading"><div><p class="eyebrow">INDIAN MEALS, CLEAR ESTIMATES</p><h2>Indian diet planner</h2><p>Choose your diet type and tell us about any food allergies. We do not save these preferences.</p></div></div>
+                <form id="dietForm" class="planner-card planner-form">
+                    <div class="planner-field-grid">
+                        <label class="planner-field"><span>Diet preference</span><select id="dietPreference" name="dietaryPreference" required><option value="">Choose your preference</option><option value="vegetarian">Vegetarian</option><option value="eggetarian">Eggetarian</option><option value="non-vegetarian">Non-vegetarian</option><option value="vegan">Vegan</option></select></label>
+                        <p class="planner-help planner-diet-help">The plan uses your saved fitness goal. Body measurements and medical information are not used.</p>
+                    </div>
+                    <fieldset class="planner-choice-group planner-allergy-group">
+                        <legend>Food allergies</legend><p>Select each known allergy, or explicitly confirm that you have none.</p>
+                        <div class="planner-allergy-options" id="dietAllergyOptions">
+                            <label class="planner-chip"><input type="checkbox" name="allergies" value="peanuts"><span>Peanuts</span></label>
+                            <label class="planner-chip"><input type="checkbox" name="allergies" value="tree-nuts"><span>Tree nuts</span></label>
+                            <label class="planner-chip"><input type="checkbox" name="allergies" value="milk"><span>Milk</span></label>
+                            <label class="planner-chip"><input type="checkbox" name="allergies" value="eggs"><span>Eggs</span></label>
+                            <label class="planner-chip"><input type="checkbox" name="allergies" value="fish"><span>Fish</span></label>
+                            <label class="planner-chip"><input type="checkbox" name="allergies" value="shellfish"><span>Shellfish</span></label>
+                            <label class="planner-chip"><input type="checkbox" name="allergies" value="soy"><span>Soy</span></label>
+                            <label class="planner-chip"><input type="checkbox" name="allergies" value="wheat"><span>Wheat</span></label>
+                            <label class="planner-chip"><input type="checkbox" name="allergies" value="gluten"><span>Gluten</span></label>
+                            <label class="planner-chip"><input type="checkbox" name="allergies" value="sesame"><span>Sesame</span></label>
+                        </div>
+                        <label class="planner-chip planner-no-allergies"><input type="checkbox" id="noKnownAllergies"><span>I have no known allergies</span></label>
+                    </fieldset>
+                    <div class="planner-form-actions"><button class="planner-button planner-button-primary" type="submit" id="generateDietButton">Generate diet preview <span>→</span></button></div>
+                </form>
+                <section id="dietPreview" class="planner-generated-preview planner-card" hidden aria-live="polite"></section>
+                <section class="planner-card planner-saved-diets">
+                    <div class="planner-saved-diets-heading"><div><p class="eyebrow">YOUR HISTORY</p><h3>Saved diet plans</h3></div><button type="button" class="planner-button planner-button-secondary" id="loadDietPlansButton">View saved diet plans</button></div>
+                    <div id="savedDietPlans" class="planner-saved-diet-list" aria-live="polite"><p>Choose “View saved diet plans” to load your saved plans.</p></div>
+                </section>
+            </section>
+        </div>
+    </main>
+
+    <footer class="site-footer planner-footer">
+        <div class="footer-panel"><div class="footer-top"><div class="footer-brand"><a href="index.html" class="footer-logo" aria-label="FormFit home"><span class="footer-logo-mark">F</span><span class="footer-logo-text">FormFit</span></a><p class="footer-tagline">AI Fitness <em>Intelligence.</em></p><p class="footer-desc">Build steady habits and train with clear movement feedback.</p></div><nav class="footer-col" aria-label="Footer"><h4>Explore</h4><a href="index.html#analyzer">Analyzer</a><a href="history.html">History</a></nav><div class="footer-col footer-cta"><h4>Get started</h4><p>Review your exercise form.</p><a href="index.html#analyzer" class="footer-button"><span>Analyze My Form</span><span class="footer-button-arrow" aria-hidden="true">→</span></a></div></div><div class="footer-bottom"><p class="footer-copy">© 2026 FormFit. All rights reserved.</p><a href="#" class="footer-top-link">Back to top ↑</a></div></div>
+    </footer>
+    <script src="api-config.js"></script>
+    <script type="module" src="nav-auth.js"></script>
+    <script type="module" src="planner.js"></script>
+</body>
+</html>

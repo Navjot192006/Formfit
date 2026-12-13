@@ -1,0 +1,251 @@
+.planner-page {
+    width: min(1320px, calc(100% - 48px));
+    margin: 28px auto 96px;
+}
+
+.planner-hero {
+    position: relative;
+    min-height: 280px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 36px;
+    overflow: hidden;
+    padding: clamp(30px, 6vw, 76px);
+    border: 1px solid rgba(45, 86, 82, .16);
+    border-radius: 36px;
+    background: radial-gradient(ellipse at 90% 0%, rgba(151, 211, 205, .38), transparent 45%), linear-gradient(120deg, var(--mint), var(--cream) 78%, #f2e9d9);
+}
+
+.planner-hero > div:first-child { max-width: 780px; }
+.planner-hero .eyebrow, .planner-section-heading .eyebrow { margin: 0 0 14px; color: var(--green); font-size: 12px; font-weight: 800; letter-spacing: .19em; }
+.planner-hero h1 { margin: 0; max-width: 760px; color: var(--navy); font-size: clamp(42px, 7vw, 82px); line-height: .98; }
+.planner-hero > div > p:last-child { max-width: 620px; margin: 20px 0 0; font-size: 17px; line-height: 1.65; }
+.planner-hero-mark { width: 136px; height: 136px; flex: 0 0 auto; display: flex; align-items: center; justify-content: center; gap: 9px; border: 1px solid rgba(45, 86, 82, .22); border-radius: 50%; background: rgba(255,255,255,.5); color: var(--green); }
+.planner-hero-mark span { font: 500 60px/.9 Georgia, serif; }
+.planner-hero-mark small { font-size: 10px; font-weight: 800; letter-spacing: .12em; line-height: 1.4; text-transform: uppercase; }
+
+.planner-gate { display: flex; align-items: center; gap: 24px; margin-top: 28px; padding: 28px; border: 1px solid var(--border); border-radius: 28px; background: #fff; box-shadow: 0 16px 45px rgba(12,44,71,.07); }
+.planner-gate > div:nth-child(2) { flex: 1; }
+.planner-gate .eyebrow { margin: 0 0 8px; color: var(--green); font-size: 11px; font-weight: 800; letter-spacing: .16em; }
+.planner-gate h2 { margin: 0; font-size: clamp(24px, 3vw, 34px); }
+.planner-gate p:last-child { margin: 8px 0 0; }
+.planner-gate-icon { width: 54px; height: 54px; display: grid; place-items: center; border-radius: 18px; background: var(--mint); color: var(--green); font-size: 26px; }
+
+.planner-app { margin-top: 28px; }
+.planner-tabs { display: inline-flex; gap: 6px; margin: 0 0 22px; padding: 6px; border: 1px solid rgba(12,44,71,.1); border-radius: 999px; background: #e4e8e8; }
+.planner-tab { min-height: 44px; padding: 0 20px; border: 0; border-radius: 999px; background: transparent; color: var(--text-dark); font: 700 14px Manrope, sans-serif; cursor: pointer; }
+.planner-tab.is-active { background: var(--navy); color: #fff; box-shadow: 0 5px 14px rgba(12,44,71,.16); }
+.planner-tab:focus-visible, .planner-button:focus-visible, .planner-plan-item:focus-visible, .planner-icon-button:focus-visible { outline: 3px solid var(--aqua); outline-offset: 3px; }
+.planner-panel { animation: plannerFade .2s ease both; }
+@keyframes plannerFade { from { opacity: .5; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+.planner-section-heading { display: flex; align-items: end; justify-content: space-between; gap: 24px; margin: 14px 0 22px; }
+.planner-section-heading h2 { margin: 0; font-size: clamp(30px, 4vw, 44px); }
+.planner-section-heading p:last-child { margin: 8px 0 0; }
+.planner-card { border: 1px solid rgba(12,44,71,.12); border-radius: 26px; background: #fff; box-shadow: 0 16px 45px rgba(12,44,71,.07); }
+.planner-form { padding: clamp(20px, 4vw, 38px); }
+.planner-field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.planner-field { min-width: 0; display: grid; gap: 8px; color: var(--text-dark); font-size: 13px; font-weight: 800; }
+.planner-field small { color: var(--text-muted); font-weight: 500; }
+.planner-field input, .planner-field select, .planner-filter select, .planner-exercise-row input, .planner-exercise-row select, .planner-day-title { width: 100%; min-height: 48px; padding: 11px 13px; border: 1px solid rgba(12,44,71,.18); border-radius: 12px; background: #fff; color: var(--text-dark); font: 600 14px Manrope, sans-serif; }
+.planner-field select[multiple] { min-height: 208px; padding: 7px; }
+.planner-field option { padding: 7px; }
+.planner-field input:focus-visible, .planner-field select:focus-visible, .planner-filter select:focus-visible, .planner-exercise-row input:focus-visible, .planner-exercise-row select:focus-visible, .planner-day-title:focus-visible { outline: 3px solid rgba(151,211,205,.85); outline-offset: 2px; border-color: var(--green); }
+.planner-choice-group { margin: 26px 0; padding: 0; border: 0; }
+.planner-choice-group legend { color: var(--text-dark); font-size: 14px; font-weight: 800; }
+.planner-choice-group > p { margin: 5px 0 14px; font-size: 13px; }
+.planner-chip-list { display: flex; flex-wrap: wrap; gap: 9px; }
+.planner-chip { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 13px; border: 1px solid rgba(12,44,71,.14); border-radius: 999px; background: var(--cream); color: var(--text-dark); font-size: 12px; font-weight: 700; cursor: pointer; }
+.planner-chip:has(input:checked) { border-color: var(--green); background: var(--mint); color: var(--green); }
+.planner-chip input { accent-color: var(--green); }
+.planner-help { margin: 9px 0 0; font-size: 12px; }
+.planner-form-actions { display: flex; justify-content: flex-end; margin-top: 26px; }
+.planner-button { min-height: 48px; display: inline-flex; align-items: center; justify-content: center; gap: 12px; padding: 0 20px; border: 1px solid transparent; border-radius: 999px; font: 800 13px Manrope, sans-serif; text-decoration: none; cursor: pointer; transition: transform .18s ease, box-shadow .18s ease, background .18s ease; }
+.planner-button:hover { transform: translateY(-2px); }
+.planner-button:active { transform: translateY(0); }
+.planner-button:disabled { opacity: .58; cursor: not-allowed; transform: none; }
+.planner-button-primary { background: var(--yellow); color: var(--navy); box-shadow: 0 10px 25px rgba(226,165,77,.2); }
+.planner-button-primary:hover { background: #edb45f; box-shadow: 0 13px 28px rgba(226,165,77,.3); }
+.planner-button-secondary { border-color: rgba(45,86,82,.35); background: rgba(151,211,205,.12); color: var(--green); }
+.planner-status { margin: 0 0 18px; padding: 14px 17px; border-left: 4px solid var(--yellow); border-radius: 0 12px 12px 0; background: #fff; color: var(--text-dark); font-size: 14px; }
+.planner-status.is-error { border-color: #b34b48; background: #fff1ef; color: #71302e; }
+.planner-status.is-success { border-color: var(--green); background: var(--mint); color: var(--green); }
+.planner-status ul { margin: 7px 0 0; padding-left: 20px; }
+
+.planner-plans-layout { display: grid; grid-template-columns: minmax(250px, .72fr) minmax(0, 1.8fr); align-items: start; gap: 20px; }
+.planner-plan-list-card, .planner-plan-detail { padding: 22px; }
+.planner-list-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 16px; }
+.planner-list-heading h3 { margin: 0; font-size: 18px; }
+.planner-filter select { min-height: 38px; padding: 7px 10px; font-size: 11px; }
+.planner-plan-list { display: grid; gap: 10px; }
+.planner-plan-item { width: 100%; display: grid; gap: 7px; padding: 15px; border: 1px solid rgba(12,44,71,.12); border-radius: 16px; background: var(--cream); color: var(--text-dark); text-align: left; cursor: pointer; }
+.planner-plan-item:hover, .planner-plan-item.is-selected { border-color: rgba(45,86,82,.55); background: var(--mint); }
+.planner-plan-item strong { font-size: 14px; }
+.planner-plan-item small { color: var(--text-muted); font-size: 11px; }
+.planner-status-pill { justify-self: start; padding: 5px 9px; border-radius: 999px; background: rgba(12,44,71,.08); color: var(--green); font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: .08em; }
+.planner-empty { min-height: 300px; display: grid; justify-items: center; align-content: center; padding: 28px; text-align: center; }
+.planner-empty h3 { margin: 16px 0 0; font-size: 24px; }
+.planner-empty p { max-width: 390px; margin: 8px 0 20px; line-height: 1.6; }
+.planner-empty-mark { width: 60px; height: 60px; display: grid; place-items: center; border-radius: 20px; background: var(--mint); color: var(--green); font-size: 30px; }
+.planner-plan-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding-bottom: 20px; border-bottom: 1px solid var(--border); }
+.planner-plan-header h3 { margin: 0; font: 500 32px/1.1 Georgia, serif; }
+.planner-plan-header p { margin: 8px 0 0; font-size: 12px; }
+.planner-plan-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.planner-plan-actions .planner-button { min-height: 40px; padding: 0 14px; font-size: 11px; }
+.planner-week-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 18px; }
+.planner-week-day { padding: 16px; border: 1px solid rgba(12,44,71,.1); border-radius: 18px; background: var(--cream); }
+.planner-week-day.is-rest { background: #f4f7f5; }
+.planner-week-day-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.planner-week-day h4 { margin: 0; color: var(--navy); font-size: 15px; }
+.planner-day-type { color: var(--green); font-size: 10px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; }
+.planner-exercise-summary { padding: 11px 0; border-top: 1px solid rgba(12,44,71,.08); }
+.planner-exercise-summary:first-of-type { border-top: 0; }
+.planner-exercise-summary strong { display: block; color: var(--text-dark); font-size: 13px; }
+.planner-exercise-summary p { margin: 5px 0 0; font-size: 11px; line-height: 1.5; }
+.planner-exercise-summary .planner-instruction { color: var(--text-muted); }
+.planner-completion-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+.planner-completion-badge { padding: 5px 9px; border: 1px solid rgba(12,44,71,.12); border-radius: 999px; background: #fff; color: var(--text-muted); font-size: 10px; font-weight: 800; }
+.planner-completion-badge small { font-weight: 500; }
+.planner-completion-badge.is-complete { border-color: rgba(45,86,82,.25); background: var(--mint); color: var(--green); }
+.planner-small-action { padding: 6px 9px; border: 1px solid rgba(45,86,82,.22); border-radius: 999px; background: #fff; color: var(--green); font: 800 10px Manrope,sans-serif; cursor: pointer; }
+.planner-small-action:disabled { opacity: .55; cursor: wait; }
+.planner-linked-workout { flex-basis: 100%; margin: 2px 0 0; font-size: 11px; }
+.planner-link-workout { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; width: 100%; margin-top: 8px; }
+.planner-link-workout label { display: grid; flex: 1; gap: 5px; color: var(--text-muted); font-size: 10px; font-weight: 800; }
+.planner-link-workout select { min-height: 38px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 10px; background: #fff; color: var(--text-dark); }
+.planner-progress { margin-top: 18px; padding: 18px; border: 1px solid rgba(45,86,82,.18); border-radius: 18px; background: linear-gradient(135deg, var(--mint), #fff); }
+.planner-progress-heading { display: flex; align-items: center; gap: 15px; }
+.planner-progress-heading > div:first-child { min-width: 125px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.planner-progress-heading .planner-label { color: var(--green); font-size: 10px; font-weight: 800; letter-spacing: .12em; }
+.planner-progress-heading strong { color: var(--navy); font: 500 27px Georgia,serif; }
+.planner-progress-track { height: 9px; flex: 1; overflow: hidden; border-radius: 99px; background: rgba(12,44,71,.1); }
+.planner-progress-track span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--green), var(--aqua)); transition: width .25s ease; }
+.planner-progress-counts { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 12px; color: var(--text-muted); font-size: 11px; }
+.planner-progress-counts strong { color: var(--navy); }
+.planner-progress > p { margin: 9px 0 0; font-size: 10px; }
+.planner-editor { margin-top: 18px; }
+.planner-editor .planner-field-grid { margin-bottom: 16px; }
+.planner-days-editor { display: grid; gap: 11px; }
+.planner-day-editor { padding: 15px; border: 1px solid rgba(12,44,71,.12); border-radius: 17px; background: var(--cream); }
+.planner-day-editor-head { display: grid; grid-template-columns: auto minmax(100px, 1fr) minmax(130px, .8fr); align-items: center; gap: 10px; }
+.planner-day-editor-head strong { color: var(--navy); font-size: 13px; }
+.planner-rest-toggle { display: inline-flex; align-items: center; gap: 7px; color: var(--text-muted); font-size: 11px; font-weight: 700; }
+.planner-rest-toggle input { accent-color: var(--green); }
+.planner-day-exercises { display: grid; gap: 9px; margin-top: 12px; }
+.planner-exercise-row { display: grid; grid-template-columns: minmax(145px, 1.7fr) repeat(4, minmax(65px, .6fr)) minmax(110px, 1fr) auto; gap: 7px; align-items: center; }
+.planner-exercise-row label { min-width: 0; display: grid; gap: 4px; color: var(--text-muted); font-size: 9px; font-weight: 800; }
+.planner-exercise-row input, .planner-exercise-row select { min-height: 39px; padding: 7px 8px; font-size: 11px; }
+.planner-icon-button { width: 36px; height: 36px; border: 1px solid rgba(12,44,71,.14); border-radius: 50%; background: #fff; color: var(--text-dark); font-size: 18px; cursor: pointer; }
+.planner-day-tools { display: flex; justify-content: flex-end; margin-top: 10px; }
+.planner-day-tools button { padding: 5px 9px; border: 0; background: transparent; color: var(--green); font: 800 11px Manrope,sans-serif; cursor: pointer; }
+.planner-no-exercises { margin: 0; color: var(--text-muted); font-size: 12px; }
+.planner-editor-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 20px; }
+.planner-empty-list { padding: 20px 8px; color: var(--text-muted); font-size: 13px; line-height: 1.5; }
+.planner-generation-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 20px; align-items: center; margin: 0 0 20px; padding: clamp(20px, 3vw, 30px); background: linear-gradient(130deg, #fff, var(--mint)); }
+.planner-generation-card h3, .planner-saved-diets h3 { margin: 0; color: var(--navy); font: 500 26px/1.15 Georgia, serif; }
+.planner-generation-card p:not(.eyebrow) { max-width: 660px; margin: 8px 0 0; font-size: 13px; line-height: 1.55; }
+.planner-generation-card .eyebrow, .planner-saved-diets .eyebrow { margin: 0 0 8px; color: var(--green); font-size: 10px; font-weight: 800; letter-spacing: .16em; }
+.planner-generated-preview { margin-top: 16px; padding: clamp(16px, 3vw, 26px); border: 1px solid rgba(45,86,82,.2); border-radius: 22px; background: #fff; box-shadow: 0 12px 32px rgba(12,44,71,.06); }
+.planner-generation-card > .planner-generated-preview { grid-column: 1 / -1; }
+.planner-preview-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.planner-preview-heading h4 { margin: 10px 0 0; color: var(--navy); font: 500 25px/1.2 Georgia, serif; }
+.planner-preview-heading p { margin: 6px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
+.planner-source-pill, .planner-date-pill { display: inline-flex; align-items: center; width: fit-content; padding: 6px 10px; border-radius: 999px; background: var(--mint); color: var(--green); font-size: 10px; font-weight: 800; letter-spacing: .05em; }
+.planner-date-pill { flex: 0 0 auto; background: var(--cream); color: var(--text-muted); }
+.planner-generation-notice { padding: 10px 12px; border-radius: 10px; background: var(--cream); color: var(--text-muted); font-size: 11px; line-height: 1.5; }
+.planner-generated-week { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
+.planner-generated-day, .planner-meal-card { min-width: 0; padding: 15px; border: 1px solid rgba(12,44,71,.1); border-radius: 16px; background: var(--cream); }
+.planner-generated-day.is-rest { background: #f3f7f5; }
+.planner-generated-day h5, .planner-meal-card h5 { margin: 0; color: var(--navy); font-size: 14px; text-transform: capitalize; }
+.planner-generated-day > p, .planner-generated-rest { margin: 7px 0; color: var(--text-muted); font-size: 11px; line-height: 1.5; }
+.planner-generated-exercise, .planner-food-item { padding: 9px 0; border-top: 1px solid rgba(12,44,71,.09); }
+.planner-generated-exercise:first-of-type, .planner-food-item:first-of-type { margin-top: 7px; }
+.planner-generated-exercise strong, .planner-food-item strong { color: var(--text-dark); font-size: 12px; }
+.planner-generated-exercise p, .planner-food-item p { margin: 4px 0 0; color: var(--text-muted); font-size: 10px; line-height: 1.5; }
+.planner-preview-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 9px; margin-top: 18px; }
+#dietPanel > .planner-form { margin-bottom: 18px; }
+.planner-diet-help { align-self: center; font-weight: 500; line-height: 1.6; }
+.planner-allergy-group { margin-bottom: 0; }
+.planner-allergy-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.planner-no-allergies { margin-top: 13px; border-style: dashed; }
+.planner-diet-plan-content { min-width: 0; }
+.planner-diet-meta { color: var(--green) !important; font-weight: 700; text-transform: capitalize; }
+.planner-diet-nutrition { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; margin: 16px 0; }
+.planner-diet-nutrition > div { display: grid; gap: 4px; padding: 13px; border: 1px solid rgba(45,86,82,.14); border-radius: 14px; background: linear-gradient(135deg, var(--mint), #fff); }
+.planner-diet-nutrition strong { color: var(--navy); font: 700 19px Manrope, sans-serif; overflow-wrap: anywhere; }
+.planner-diet-nutrition span { color: var(--text-muted); font-size: 9px; line-height: 1.4; }
+.planner-meal-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.planner-food-item small { display: block; margin-top: 5px; color: var(--green); font-size: 9px; line-height: 1.5; }
+.planner-saved-diets { margin-top: 22px; padding: clamp(18px, 3vw, 26px); }
+.planner-saved-diets-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.planner-saved-diet-list { display: grid; gap: 12px; margin-top: 16px; }
+.planner-saved-diet-list > p { margin: 0; }
+.planner-saved-diet-card { padding: clamp(14px, 2vw, 20px); border: 1px solid rgba(12,44,71,.1); border-radius: 18px; background: var(--cream); }
+.planner-saved-diet-card .planner-meal-card { background: #fff; }
+.planner-saved-diet-card .planner-preview-heading h4 { font-size: 21px; }
+.planner-saved-diet-card .planner-preview-heading p { max-width: 580px; }
+.planner-button:focus-visible, .planner-small-action:focus-visible, .planner-chip:has(input:focus-visible) { outline: 3px solid var(--aqua); outline-offset: 3px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+
+@media (max-width: 1050px) {
+    .planner-plans-layout { grid-template-columns: 1fr; }
+    .planner-plan-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .planner-exercise-row { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .planner-exercise-row label:first-child { grid-column: 1 / -1; }
+    .planner-exercise-row label:nth-child(6) { grid-column: span 3; }
+    .planner-exercise-row .planner-icon-button { grid-column: 4; }
+}
+
+@media (max-width: 600px) {
+    .planner-page { width: min(100% - 28px, 1320px); margin-top: 18px; margin-bottom: 56px; }
+    .planner-hero { min-height: 250px; padding: 30px 24px; border-radius: 26px; }
+    .planner-hero-mark { width: 76px; height: 76px; gap: 4px; }
+    .planner-hero-mark span { font-size: 38px; }
+    .planner-hero-mark small { font-size: 7px; }
+    .planner-hero > div > p:last-child { font-size: 14px; }
+    .planner-gate { align-items: flex-start; flex-wrap: wrap; gap: 14px; padding: 20px; border-radius: 20px; }
+    .planner-gate-icon { width: 42px; height: 42px; }
+    .planner-gate > div:nth-child(2) { flex-basis: calc(100% - 60px); }
+    .planner-gate .planner-button { width: 100%; }
+    .planner-tabs { width: 100%; }
+    .planner-tab { flex: 1; padding: 0 10px; font-size: 12px; }
+    .planner-section-heading { align-items: flex-start; flex-direction: column; }
+    .planner-section-heading > .planner-button { width: 100%; }
+    .planner-form { padding: 19px; border-radius: 20px; }
+    .planner-field-grid { grid-template-columns: 1fr; }
+    .planner-exercise-prefs { gap: 15px; }
+    .planner-field select[multiple] { min-height: 160px; }
+    .planner-form-actions .planner-button { width: 100%; }
+    .planner-plan-list-card, .planner-plan-detail { padding: 16px; border-radius: 20px; }
+    .planner-plan-list { grid-template-columns: 1fr; }
+    .planner-week-grid { grid-template-columns: 1fr; }
+    .planner-plan-header { flex-direction: column; }
+    .planner-plan-actions { width: 100%; }
+    .planner-plan-actions .planner-button { flex: 1; }
+    .planner-progress-heading { align-items: stretch; flex-direction: column; }
+    .planner-progress-heading > div:first-child { width: 100%; }
+    .planner-link-workout .planner-button { width: 100%; }
+    .planner-day-editor-head { grid-template-columns: auto 1fr; }
+    .planner-day-title { grid-column: 1 / -1; }
+    .planner-exercise-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .planner-exercise-row label:first-child, .planner-exercise-row label:nth-child(6) { grid-column: 1 / -1; }
+    .planner-exercise-row .planner-icon-button { grid-column: 2; justify-self: end; }
+    .planner-editor-actions { flex-direction: column-reverse; }
+    .planner-editor-actions .planner-button { width: 100%; }
+    .planner-generation-card { grid-template-columns: 1fr; }
+    .planner-generation-card > .planner-button { width: 100%; }
+    .planner-generated-preview { grid-column: 1; }
+    .planner-generated-week, .planner-meal-grid { grid-template-columns: 1fr; }
+    .planner-preview-heading { flex-direction: column; }
+    .planner-date-pill { align-self: flex-start; }
+    .planner-preview-actions { flex-direction: column-reverse; }
+    .planner-preview-actions .planner-button { width: 100%; }
+    .planner-diet-nutrition { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .planner-saved-diets-heading { align-items: stretch; flex-direction: column; }
+    .planner-saved-diets-heading .planner-button { width: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .planner-panel { animation: none; }
+    .planner-button { transition: none; }
+}
