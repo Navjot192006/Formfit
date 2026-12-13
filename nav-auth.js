@@ -4,6 +4,7 @@
 // ============================================================
 
 import { getCurrentUser } from "./db.js";
+import { plannerEntryHref } from "./planner-access.js";
 
 const user = getCurrentUser();
 
@@ -11,7 +12,7 @@ const label = user ? user.name.split(" ")[0] : "Login";
 const href = user ? "account.html" : "login.html";
 
 // The account pages do not load the analyzer/history modules that manage this menu.
-if (["login", "signup", "account", "teacher"].includes(document.body.dataset.page)) {
+if (["login", "signup", "account", "teacher", "planner"].includes(document.body.dataset.page)) {
     const menuToggle = document.querySelector(".nav-menu-toggle");
     const mobileNav = document.getElementById("mobileNav");
     if (menuToggle && mobileNav) {
@@ -66,6 +67,35 @@ if (["login", "signup", "account", "teacher"].includes(document.body.dataset.pag
         a.href = "insights.html";
         a.textContent = "Insights";
         footerCol.appendChild(a);
+    }
+})();
+
+// Exercise Planner link: available to all visitors, with guests sent through
+// the existing login flow and returned to the planner afterward.
+(function addPlannerLinks() {
+    const plannerHref = plannerEntryHref(user);
+    const desktop = document.querySelector(".nav-links");
+    if (desktop) {
+        const link = document.createElement("a");
+        link.href = plannerHref;
+        link.textContent = "Exercise Planner";
+        desktop.appendChild(link);
+    }
+
+    const mobile = document.querySelector(".mobile-nav-links");
+    if (mobile) {
+        const link = document.createElement("a");
+        link.href = plannerHref;
+        link.innerHTML = "<span>Exercise Planner</span><span>→</span>";
+        mobile.appendChild(link);
+    }
+
+    const footer = document.querySelector("nav.footer-col");
+    if (footer) {
+        const link = document.createElement("a");
+        link.href = plannerHref;
+        link.textContent = "Exercise Planner";
+        footer.appendChild(link);
     }
 })();
 

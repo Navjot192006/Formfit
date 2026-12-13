@@ -24,7 +24,8 @@
 // ============================================================
 
 import {
-    initializePoseLandmarker
+    initializePoseLandmarker,
+    disposePoseLandmarker
 } from "./core/initializePoseLandmarker.js";
 
 import {
@@ -35,6 +36,8 @@ import {
 import {
     resetSmoothing
 } from "./landmarks/smoothLandmarks.js";
+
+import { createActionGate } from "./core/actionGate.js";
 
 
 // ============================================================
@@ -204,6 +207,9 @@ let cameraPermissionRevision = 0;
 let cameraDeviceCount = "Not checked";
 let cameraLastError = null;
 let liveWorkoutActive = false;
+let liveWorkoutStartGeneration = 0;
+const liveWorkoutStartGate = createActionGate({ lockAfterSuccess: true });
+const workoutSaveGate = createActionGate({ lockAfterSuccess: true });
 let liveWorkoutStartedAt = null;
 let lastLiveWorkoutDuration = null;
 let lastLiveDetectionFrame = 0;
@@ -4781,6 +4787,7 @@ function stopLiveWorkout() {
         ? Math.max(0, (performance.now() - liveWorkoutStartedAt) / 1000)
         : 0;
     liveWorkoutActive = false;
+    liveWorkoutStartGate.reset();
     stopVideoProcessingLoop();
     stopLiveTimers();
     updateLiveTimer();
@@ -4941,16 +4948,21 @@ async function startCamera() {
 
 async function startLiveWorkout() {
     if (!liveCameraStream || liveWorkoutActive) return;
+    return liveWorkoutStartGate.run(async () => {
+    const startGeneration = liveWorkoutStartGeneration;
+    if (startWorkoutButton) startWorkoutButton.disabled = true;
     hideLiveCameraError();
 
     if (!automaticDetectionEnabled && !manualExerciseExplicitlySelected) {
         showLiveCameraError("Choose an exercise in the manual exercise list, or switch to automatic detection first.");
-        return;
+        if (startWorkoutButton) startWorkoutButton.disabled = false;
+        return false;
     }
 
     if (!getPoseLandmarkerReady()) {
         showLiveCameraError("The pose model is not ready. Check your internet connection, refresh the page, and try again.");
-        return;
+        if (startWorkoutButton) startWorkoutButton.disabled = false;
+        return false;
     }
 
     resetAnalysisState();
@@ -4962,10 +4974,16 @@ async function startLiveWorkout() {
     try {
         if (video.paused) await video.play();
         setText(analysisStatusElement, "Preparing pose tracking");
-        if (!(await prepareLandmarkerForNewVideo())) {
+        const prepared = await prepareLandmarkerForNewVideo();
+        if (startGeneration !== liveWorkoutStartGeneration) {
+            if (startWorkoutButton) startWorkoutButton.disabled = false;
+            return false;
+        }
+        if (!prepared) {
             showLiveCameraError("The pose model could not start. Refresh the page and try again.");
             setText(analysisStatusElement, "Pose model unavailable");
-            return;
+            if (startWorkoutButton) startWorkoutButton.disabled = false;
+            return false;
         }
 
         liveWorkoutStartedAt = performance.now();
@@ -4982,6 +5000,7 @@ async function startLiveWorkout() {
         liveTimerInterval = window.setInterval(updateLiveTimer, 250);
         liveDetectionInterval = window.setInterval(detectLiveRepetitions, 500);
         startVideoProcessingLoop();
+        return true;
     } catch (error) {
         console.error("Could not start live workout:", error);
         liveWorkoutActive = false;
@@ -4989,7 +5008,10 @@ async function startLiveWorkout() {
         showLiveCameraError("Live analysis could not start. Check that the camera is still connected, then retry.");
         setText(analysisStatusElement, "Analysis could not start");
         refreshLiveCameraButtons();
+        if (startWorkoutButton) startWorkoutButton.disabled = false;
+        return false;
     }
+    });
 }
 
 
@@ -5040,13 +5062,17 @@ document.addEventListener("visibilitychange", () => {
     updateCameraDiagnostics();
 });
 
-window.addEventListener("pagehide", () => {
+window.addEventListener("pagehide", (event) => {
     cameraRequestId += 1;
+    liveWorkoutStartGeneration += 1;
     cameraStarting = false;
     liveWorkoutActive = false;
+    liveWorkoutStartGate.reset();
+    if (startWorkoutButton) startWorkoutButton.disabled = false;
     stopVideoProcessingLoop();
     stopLiveTimers();
     stopLiveCameraTracks({ detach: true });
+    if (!event.persisted) disposePoseLandmarker();
 });
 
 replaceVideoButton?.addEventListener("click", () => videoInput.click());
@@ -5080,8 +5106,11 @@ const saveStatusElement = document.getElementById("saveStatus");
 
 const SAVE_STATUS_DEFAULT =
     "After each analysis, press Save workout to add this session to History.";
+let workoutSaveIdempotencyKey = null;
 
 function resetSaveButton() {
+    workoutSaveGate.reset();
+    workoutSaveIdempotencyKey = null;
     if (saveWorkoutButton) {
         saveWorkoutButton.disabled = false;
         saveWorkoutButton.textContent = "Save workout";
@@ -5090,6 +5119,7 @@ function resetSaveButton() {
 }
 
 saveWorkoutButton?.addEventListener("click", async () => {
+    await workoutSaveGate.run(async () => {
 
     const reps = latestAnalyzedReps;
     const exercise = getSelectedExercise();
@@ -5098,7 +5128,7 @@ saveWorkoutButton?.addEventListener("click", async () => {
 
     if ((!reps.length && !isPlank) || (isPlank && holdSeconds <= 0)) {
         setText(saveStatusElement, "There is nothing to save yet.");
-        return;
+        return false;
     }
 
     const summary = {
@@ -5125,13 +5155,18 @@ saveWorkoutButton?.addEventListener("click", async () => {
     try {
 
         saveWorkoutButton.disabled = true;
+        if (isLoggedIn() && !workoutSaveIdempotencyKey) {
+            workoutSaveIdempotencyKey = globalThis.crypto?.randomUUID?.();
+            if (!workoutSaveIdempotencyKey) throw new Error("Secure workout retry key generation is unavailable. Refresh and try again.");
+        }
 
         await createWorkout({
             ...buildWorkoutRecord({ exercise, summary, reps }),
             title: `${exerciseName}${Number.isFinite(lastLiveWorkoutDuration) && analyzerWorkspace?.dataset.inputMode === "camera" ? " live" : ""} session`,
             notes: `${plankNote}${plankNote && cameraNote ? " " : ""}${cameraNote}`.trim().slice(0, 400),
-        });
+        }, workoutSaveIdempotencyKey ? { idempotencyKey: workoutSaveIdempotencyKey } : {});
 
+        workoutSaveIdempotencyKey = null;
         saveWorkoutButton.textContent = "Saved ✓";
 
         setText(
@@ -5140,6 +5175,7 @@ saveWorkoutButton?.addEventListener("click", async () => {
                 ? "Saved to your history."
                 : "Saved to this browser's workout history. Log in to keep it with your account."
         );
+        return true;
 
     } catch (error) {
 
@@ -5148,7 +5184,9 @@ saveWorkoutButton?.addEventListener("click", async () => {
         saveWorkoutButton.disabled = false;
 
         setText(saveStatusElement, "Couldn't save this workout. " + (error.message || "Please try again."));
+        return false;
     }
+    });
 });
 
 // ============================================================

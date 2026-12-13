@@ -12,9 +12,11 @@ let shared;
 let dispatcher;
 let metrics;
 let calculateAngle;
+let detectSquatReps;
+let detectBicepCurlReps;
 
 test.before(async () => {
-    [pushUp, lunge, deadlift, shoulderPress, plank, shared, dispatcher, metrics, calculateAngle] = await Promise.all([
+    [pushUp, lunge, deadlift, shoulderPress, plank, shared, dispatcher, metrics, calculateAngle, detectSquatReps, detectBicepCurlReps] = await Promise.all([
         import("../detection/exercises/pushUp.js"),
         import("../detection/exercises/lunge.js"),
         import("../detection/exercises/deadlift.js"),
@@ -23,7 +25,9 @@ test.before(async () => {
         import("../detection/exercises/shared.js"),
         import("../detection/exercises/index.js"),
         import("../exercise-metrics.js"),
-        import("../geometry/calculateAngle.js").then((module) => module.calculateAngle)
+        import("../geometry/calculateAngle.js").then((module) => module.calculateAngle),
+        import("../detection/detectSquatReps.js").then((module) => module.detectSquatReps),
+        import("../detection/detectBicepCurlReps.js").then((module) => module.detectBicepCurlReps)
     ]);
 });
 
@@ -100,6 +104,40 @@ test("landmark, visibility and exercise dispatcher guards", () => {
     assert.equal(shoulderPress.assessShoulderPressFrame(frame(0)).valid, true);
     assert.equal(plank.assessPlankFrame(frame(0)).valid, true);
     assert.deepEqual(Object.keys(dispatcher.EXPANDED_EXERCISES).sort(), ["deadlift", "lunge", "plank", "push-up", "shoulder-press"]);
+});
+
+test("legacy squat and curl detectors safely reject empty or untracked sessions", () => {
+    const untracked = Array.from({ length: 15 }, (_, index) => frame(index / 30, {}, { visible: false }));
+    assert.deepEqual(detectSquatReps([]), []);
+    assert.deepEqual(detectSquatReps(untracked), []);
+    assert.deepEqual(detectBicepCurlReps([]), []);
+    assert.deepEqual(detectBicepCurlReps(untracked), []);
+});
+
+test("legacy squat and curl detectors count a complete synthetic movement cycle", () => {
+    const squatHip = [0.40, 0.40, 0.40, 0.40, 0.40, 0.40, 0.40, 0.40,
+        0.44, 0.49, 0.54, 0.57, 0.56, 0.52, 0.47, 0.42, 0.40, 0.40];
+    const squatFrames = squatHip.map((hipY, index) => {
+        const landmarks = frame(index * 0.1).landmarks;
+        for (const hip of [23, 24]) landmarks[hip] = { ...landmarks[hip], y: hipY };
+        return { time: index * 0.1, frame: index, landmarks, angles: { leftKnee: hipY > 0.52 ? 105 : 170, rightKnee: hipY > 0.52 ? 105 : 170 } };
+    });
+    const curlAngles = [170, 170, 165, 145, 120, 90, 60, 55, 65, 90, 125, 155, 170, 170];
+    const curlFrames = curlAngles.map((angle, index) => ({
+        ...frame(index * 0.1, { elbow: angle }),
+        frame: index
+    }));
+    const originalLog = console.log;
+    const originalWarn = console.warn;
+    try {
+        console.log = () => {};
+        console.warn = () => {};
+        assert.equal(detectSquatReps(squatFrames).length, 1);
+        assert.equal(detectBicepCurlReps(curlFrames).length, 1);
+    } finally {
+        console.log = originalLog;
+        console.warn = originalWarn;
+    }
 });
 
 test("push-up detects a complete aligned cycle and rejects partial or tracking-broken cycles", () => {

@@ -9,6 +9,9 @@
     "create:teacher": "node --env-file-if-exists=.env server/create-teacher.cjs",
     "migrate:postgres": "node --env-file-if-exists=.env server/migrate-sqlite-to-postgres.cjs",
     "migrate:planner": "node --env-file-if-exists=.env server/migrate-planner.cjs",
+    "migrate:diet": "node --env-file-if-exists=.env server/migrate-planner.cjs --migration=diet",
+    "migrate:rate-limit": "node --env-file-if-exists=.env server/migrate-planner.cjs --migration=rate-limit",
+    "migrate:workout-idempotency": "node --env-file-if-exists=.env server/migrate-planner.cjs --migration=workout-idempotency",
     "test": "node --test"
   },
   "engines": {

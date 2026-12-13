@@ -2,24 +2,38 @@
 
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
-const { migratePlanner, migratePlannerPostgres } = require("./database.cjs");
+const {
+    migrateDiet,
+    migrateDietPostgres,
+    migratePlanner,
+    migratePlannerPostgres,
+    migrateGenerationRateLimit,
+    migrateGenerationRateLimitPostgres,
+    migrateWorkoutIdempotency,
+    migrateWorkoutIdempotencyPostgres
+} = require("./database.cjs");
 
 function parseArgs(argv) {
     const targetArgs = argv.filter((arg) => arg.startsWith("--target="));
     const dbPathArgs = argv.filter((arg) => arg.startsWith("--db-path="));
+    const migrationArgs = argv.filter((arg) => arg.startsWith("--migration="));
     const confirmPostgres = argv.includes("--confirm-postgres");
-    const unknown = argv.filter((arg) => arg !== "--confirm-postgres" && !arg.startsWith("--target=") && !arg.startsWith("--db-path="));
+    const unknown = argv.filter((arg) => arg !== "--confirm-postgres" && !arg.startsWith("--target=") &&
+        !arg.startsWith("--db-path=") && !arg.startsWith("--migration="));
     if (unknown.length) throw new Error(`Unknown argument: ${unknown[0]}`);
     if (targetArgs.length !== 1) throw new Error("Specify exactly one target: --target=sqlite or --target=postgres.");
     if (dbPathArgs.length > 1) throw new Error("Specify --db-path only once.");
+    if (migrationArgs.length > 1) throw new Error("Specify --migration only once.");
     const target = targetArgs[0].slice("--target=".length);
+    const migration = migrationArgs.length ? migrationArgs[0].slice("--migration=".length) : "planner";
     if (!["sqlite", "postgres"].includes(target)) throw new Error("Invalid target. Choose sqlite or postgres.");
+    if (!["planner", "diet", "rate-limit", "workout-idempotency"].includes(migration)) throw new Error("Invalid migration. Choose planner, diet, rate-limit, or workout-idempotency.");
     const dbPath = dbPathArgs.length ? dbPathArgs[0].slice("--db-path=".length) : undefined;
     if (dbPathArgs.length && !dbPath.trim()) throw new Error("--db-path requires a non-empty path.");
     if (dbPathArgs.length && target !== "sqlite") throw new Error("--db-path can only be used with --target=sqlite.");
     if (target === "postgres" && !confirmPostgres) throw new Error("PostgreSQL requires the additional --confirm-postgres flag.");
     if (target === "sqlite" && confirmPostgres) throw new Error("Do not use --confirm-postgres with the SQLite target.");
-    return { target, ...(dbPathArgs.length ? { dbPath } : {}) };
+    return { target, ...(dbPathArgs.length ? { dbPath } : {}), ...(migrationArgs.length ? { migration } : {}) };
 }
 
 function safePostgresHost(connectionString) {
@@ -27,8 +41,9 @@ function safePostgresHost(connectionString) {
     catch { throw new Error("DATABASE_URL is not a valid PostgreSQL connection URL."); }
 }
 
-async function runPlannerMigration({ target, confirmPostgres = false, databaseUrl = "", pgSsl = false, sqlitePath }, deps = {}) {
+async function runPlannerMigration({ target, migration = "planner", confirmPostgres = false, databaseUrl = "", pgSsl = false, sqlitePath }, deps = {}) {
     if (!["sqlite", "postgres"].includes(target)) throw new Error("Specify target sqlite or postgres.");
+    if (!["planner", "diet", "rate-limit", "workout-idempotency"].includes(migration)) throw new Error("Specify migration planner, diet, rate-limit, or workout-idempotency.");
     if (target === "postgres" && !confirmPostgres) throw new Error("PostgreSQL requires the additional --confirm-postgres flag.");
     if (target === "sqlite" && confirmPostgres) throw new Error("Do not use --confirm-postgres with the SQLite target.");
 
@@ -40,7 +55,14 @@ async function runPlannerMigration({ target, confirmPostgres = false, databaseUr
             const { Pool } = require("pg");
             return new Pool(options);
         }))({ connectionString: databaseUrl, ssl: pgSsl ? { rejectUnauthorized: true } : undefined });
-        try { return await (deps.migratePostgres || migratePlannerPostgres)(pool); }
+        const migrate = migration === "diet"
+            ? (deps.migrateDietPostgres || migrateDietPostgres)
+            : migration === "rate-limit"
+                ? (deps.migrateGenerationRateLimitPostgres || migrateGenerationRateLimitPostgres)
+                : migration === "workout-idempotency"
+                    ? (deps.migrateWorkoutIdempotencyPostgres || migrateWorkoutIdempotencyPostgres)
+                : (deps.migratePostgres || migratePlannerPostgres);
+        try { return await migrate(pool); }
         finally { await pool.end(); }
     }
 
@@ -49,20 +71,32 @@ async function runPlannerMigration({ target, confirmPostgres = false, databaseUr
     );
     try {
         db.exec("PRAGMA foreign_keys = ON");
-        return (deps.migrateSqlite || migratePlanner)(db);
+        const migrate = migration === "diet"
+            ? (deps.migrateDiet || migrateDiet)
+            : migration === "rate-limit"
+                ? (deps.migrateGenerationRateLimit || migrateGenerationRateLimit)
+                : migration === "workout-idempotency"
+                    ? (deps.migrateWorkoutIdempotency || migrateWorkoutIdempotency)
+                : (deps.migrateSqlite || migratePlanner);
+        return migrate(db);
     } finally { db.close(); }
 }
 
 async function main(argv = process.argv.slice(2), env = process.env, deps = {}) {
-    const { target, dbPath } = parseArgs(argv);
+    const { target, dbPath, migration = "planner" } = parseArgs(argv);
     const applied = await runPlannerMigration({
         target,
+        migration,
         sqlitePath: dbPath,
         confirmPostgres: argv.includes("--confirm-postgres"),
         databaseUrl: env.DATABASE_URL || "",
         pgSsl: env.PGSSL === "true"
     }, deps);
-    (deps.log || console.log)(applied ? "Exercise Planner migration 3 applied." : "Exercise Planner migration 3 is already applied.");
+    const migrationName = migration === "diet"
+        ? "Diet plan migration 4"
+        : migration === "rate-limit" ? "AI generation rate limit migration 5"
+            : migration === "workout-idempotency" ? "Workout idempotency migration 6" : "Exercise Planner migration 3";
+    (deps.log || console.log)(applied ? `${migrationName} applied.` : `${migrationName} is already applied.`);
 }
 
 if (require.main === module) {

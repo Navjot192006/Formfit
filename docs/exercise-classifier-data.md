@@ -1,34 +1,47 @@
-# Exercise recognition: data and evaluation
+# Exercise recognition validation dataset
 
-## Current implementation
+## Current validation state
 
-FormFit uses the existing browser MediaPipe Pose Landmarker and its existing `poseHistory`. The new recognizer samples one shared pose sequence over time, normalizes movement relative to body scale, and compares joint-angle ranges, relative wrist height, side-to-side asymmetry, body alignment, movement direction changes, and angular speed with readable exercise-specific rules.
+The exercise recognizer is an experimental temporal pose-rule prototype. The repository contains synthetic unit-test sequences, but **no labelled real-video validation samples**. Synthetic test results are not real-world accuracy. No exercise has a validated accuracy, precision, recall, or F1 score yet.
 
-This is an **experimental rule-based prototype**, not a trained classifier. Its candidate thresholds are centralized in `EXERCISE_CLASSIFIER_RULES`, but have not been measured on a representative video dataset. It never presents a probability or accuracy percentage, and it always asks the user to confirm or correct an exercise candidate. Unclear, low-visibility, interrupted, unknown, or mixed clips remain unresolved and can use manual selection.
+## Repository dataset structure
 
-| Similar patterns | Evidence used by the prototype |
-|---|---|
-| Squat / deadlift | Relative hip and knee movement plus torso inclination; a hinge-dominant pattern is only a candidate |
-| Lunge / squat | Side-to-side knee-angle asymmetry versus relatively similar knee movement |
-| Curl / shoulder press | Elbow movement, shoulder movement, and whether wrists reach above the shoulders |
-| Push-up / plank | Horizontal body alignment plus changing versus mostly steady elbow position |
+Use `validation/exercise-recognition/manifest.template.json` as the empty manifest shape. Keep consented raw videos under `validation/exercise-recognition/videos/` for private local curation. That directory is ignored by Git; do not commit participant videos. A manifest sample may point to its video using a safe relative `videoFile`, but the evaluator uses the timestamped MediaPipe `frames` exported by FormFit.
 
-These are 2D landmark estimates. Camera angle, occlusion, clothing, equipment, and individual movement can produce a wrong or unknown result. Confirmation chooses the existing exercise analyzer; it does not validate the suggestion.
+For every sample record:
 
-## Collecting labelled samples
+- `sampleId`: unique anonymous clip code.
+- `label`: independently annotated exercise ID, `unknown`, or `multiple`.
+- `groupId`: pseudonymous participant/session group, stable across clips from the same participant when possible.
+- `source`, `cameraAngle`, and `conditions`: upload/camera, view, lighting, plus a short note about distance, framing, occlusion, clothing, or movement speed when relevant.
+- `expected.repetitions` for the six repetition exercises, or `expected.holdSeconds` for plank. Counts and hold duration must be annotated independently of model output.
+- `frames`: timestamped 33-landmark poses exported by the existing UI after a human confirms/corrects the exercise label. The export contains pose coordinates, not raw video.
 
-After confirming or correcting an analysis, **Export labelled pose sample** downloads a JSON file to the user's device. FormFit does not upload it. The JSON contains timestamped pose landmarks, the curator-selected label, optional view/lighting/quality notes, and an anonymous participant/session code. It does not contain the raw video, account name, or email. Pose coordinates can still be sensitive movement data: collect only with participant consent, use pseudonymous group codes, and store/export files securely.
+Collect multiple people and sessions across camera views, distances, lighting, clothing, complete/incomplete reps, varied speeds, pauses, and landmark occlusions. Keep every clip from one participant in the same evaluation group. Use a preselected held-out participant set; do not tune thresholds against that set and then report it as held out.
 
-Collect examples for all seven labels (`squat`, `bicep-curl`, `push-up`, `lunge`, `deadlift`, `shoulder-press`, `plank`) plus `unknown` and `multiple`. Include multiple people, sessions, body proportions, camera distances, front/side/three-quarter views as appropriate, lighting/backgrounds, speeds, complete and incomplete cycles, and tracking dropouts. The exporter downsamples to a maximum of 240 timestamped frames per clip.
+Suggested private layout:
 
-For each recording, verify the exercise label independently of the prototype suggestion. Use one stable `groupId` for all clips from the same person when possible; otherwise use a session code. Never split neighboring frames or clips from the same person across development and held-out groups. Retain a separate held-out group set until the rules are frozen. Add a short manifest note describing camera view and annotation decisions before evaluation.
-
-## Held-out evaluation
-
-Place exported sample objects in a JSON array. Review labels and add an anonymous `groupId` to every sample. Then run:
-
-```powershell
-node tools/evaluate-exercise-classifier.mjs path\to\labelled-samples.json
+```text
+validation/exercise-recognition/
+  manifest.json                 # Curator-filled; do not commit private data
+  videos/                       # Optional consented original clips; Git ignored
+  README.md
 ```
 
-The script deterministically holds out 20% of distinct person/session groups and reports accuracy, per-class precision/recall, support, and a confusion matrix. It requires at least five distinct groups. It evaluates the current fixed rules; it does not train or tune them. If thresholds are changed after inspecting held-out results, that set is no longer held out and a new test group set is needed. Report results only alongside dataset size, group count, class balance, views, and recording conditions. The repository currently contains no manually labelled real-video dataset, so no real-world accuracy, precision, recall, or calibrated confidence is claimed.
+No videos or example records are included in this repository. Do not invent placeholder samples or interpret the empty manifest's output as a score.
+
+## Run evaluation
+
+Copy the empty template to a private `manifest.json`, populate it with real labelled samples, then run:
+
+```powershell
+node tools/evaluate-exercise-classifier.mjs validation/exercise-recognition/manifest.json
+```
+
+The evaluator runs the current recognizer on stored pose frames and runs the exercise detector for the ground-truth exercise to measure repetition/hold error. It reports overall top-candidate accuracy, per-class precision/recall/F1, support, confusion matrix (including uncertain), incorrect/uncertain sample IDs, mean absolute repetition-count error, and plank hold-duration error. Missing or unusable classifier predictions are counted as uncertain. A candidate that requires human confirmation is listed as uncertain even though its candidate label is included in the confusion matrix.
+
+The evaluation does not train or tune thresholds. Metrics describe only the supplied dataset, its people, views, annotation policy, and recording conditions. Small or imbalanced samples can produce unstable metrics. Treat these as dataset-specific measurements, not a general accuracy guarantee.
+
+## Existing detector coverage
+
+The existing automated tests use synthetic pose sequences for squat, bicep curl, push-up, lunge, deadlift, shoulder press, and plank. Those tests check implementation behavior, edge cases, and measurement calculations; they do not provide real-world validation data. Form scores remain null for exercises without implemented scoring. Do not convert landmark visibility into a form score or claim calibration without labelled validation.

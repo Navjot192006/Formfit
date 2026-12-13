@@ -374,7 +374,53 @@ Put your PostgreSQL connection URI in `.env` as `DATABASE_URL=...`. A hosted pro
 npm.cmd run migrate:postgres
 ```
 
-Start the API again with `npm.cmd start`. When `DATABASE_URL` is set, the app creates or updates its PostgreSQL tables on startup and uses PostgreSQL. If it is absent, the app stays in local SQLite mode. Never put the connection string in frontend files or commit `.env`.
+Start the API again with `npm.cmd start`. When `DATABASE_URL` is set, the app uses PostgreSQL and initializes the base schema plus migrations 1 and 2. Normal startup does not apply migrations 3–6. The Exercise Planner, diet-plan persistence, generation rate limiting, and workout-save idempotency require migrations 3, 4, 5, and 6 respectively. If `DATABASE_URL` is absent, the app stays in local SQLite mode. Never put the connection string in frontend files or commit `.env`.
+
+---
+
+## Static Frontend and Render API Deployment
+
+The site is a static, multi-page frontend and a separate Node.js API. For Vercel, select the repository root (`.`) as the project root, use the **Other** framework preset, leave the build command empty, and use `.` as the output directory. There is no `vercel.json` or Render blueprint in this repository; configure these settings in the hosting dashboards.
+
+The frontend chooses its API as follows:
+
+- Live Server on port `5500` uses the same hostname on port `5501` for local development.
+- Other hosts use the public API root in [`api-config.js`](api-config.js). For a deployed Vercel frontend, set `FORMFIT_API_BASE_URL` there to the Render URL ending in `/api`. This URL is public configuration; do not put secrets in this file.
+- If that value is blank, the existing Render URL remains as a backward-compatible fallback.
+
+In the Render web service, use the repository root, Node.js runtime, and `npm start` as the start command. Set these environment variables in the Render dashboard:
+
+| Variable | Purpose |
+| --- | --- |
+| `NODE_ENV` | Set to `production` so secure session cookies and production origin rules are used. |
+| `DATABASE_URL` | Private PostgreSQL connection string. Keep it only in Render's secret environment settings. |
+| `FRONTEND_ORIGIN` | Exact Vercel origin, such as `https://your-project.vercel.app`; use comma-separated exact origins only when multiple are intentionally allowed. |
+| `PGSSL` | Optional; set to `true` only when required by the PostgreSQL provider. |
+| `AI_PROVIDER`, `OPENAI_API_KEY`, `OPENAI_MODEL` | Optional server-side generation configuration. Never place the key in Vercel or frontend code. |
+
+Render supplies `PORT`; the server listens on that port and binds to `0.0.0.0` in production. The API uses credentialed CORS for the exact configured frontend origin, so keep Vercel's deployed domain in `FRONTEND_ORIGIN`. Local Live Server origins remain available outside production. Session cookies require HTTPS in production.
+
+The required schema migration order is **v1 → v2 → v3 → v4 → v5 → v6**. For PostgreSQL, normal server startup creates the base tables and records/applies v1 and v2. Migrations v3–v6 are explicit and have these dependencies and purposes:
+
+- **v3 — Exercise Planner:** creates fitness profiles, plans, plan days, planned exercises, and exercise completions. It depends on the base users and workouts tables.
+- **v4 — Diet plans:** creates saved diet-plan storage. It depends on v3.
+- **v5 — AI generation rate limiting:** creates persistent per-user generation attempt tracking. It depends on v4; generation fails closed if the table is missing.
+- **v6 — Workout-save idempotency:** creates persistent user-scoped idempotency records and the supporting workout ownership index. It depends on v5; workout saves using idempotency keys require it.
+
+**Production safety:** do not run a production migration until you have a verified, restorable database backup and explicit approval for the target and operation. These migrations are not applied by normal server startup. Confirm the configured target before running each command. The exact existing PostgreSQL commands are:
+
+```powershell
+npm.cmd run migrate:planner -- --target=postgres --confirm-postgres
+npm.cmd run migrate:diet -- --target=postgres --confirm-postgres
+npm.cmd run migrate:rate-limit -- --target=postgres --confirm-postgres
+npm.cmd run migrate:workout-idempotency -- --target=postgres --confirm-postgres
+```
+
+Run the four commands in the order shown, after v1 and v2 have been initialized. They are documentation only here and have not been run. No migration is run by the frontend deployment.
+
+This documents the expected configuration only; it does not verify a live Vercel or Render deployment.
+
+---
 
 The PostgreSQL schema includes a `video_assets` metadata table for a later video-storage feature. Actual video files need private object storage such as S3 or compatible storage; this project does not upload video files to PostgreSQL yet.
 

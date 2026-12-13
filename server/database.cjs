@@ -2,6 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const crypto = require("node:crypto");
 const { DatabaseSync } = require("node:sqlite");
 const { exercises: EXERCISES } = require("../exercise-config.json");
 const EXERCISE_IDS = EXERCISES.map(({ id }) => id);
@@ -85,6 +86,202 @@ const PLANNER_SCHEMA = [
     "CREATE INDEX IF NOT EXISTS idx_exercise_completions_user ON exercise_completions(user_id, completed_at DESC);",
     "CREATE INDEX IF NOT EXISTS idx_exercise_completions_workout ON exercise_completions(workout_id);"
 ].join("\n");
+
+const DIET_SCHEMA = [
+    "CREATE TABLE IF NOT EXISTS diet_plans (",
+    " id TEXT PRIMARY KEY,",
+    " user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,",
+    " content_hash TEXT NOT NULL CHECK (length(content_hash) = 64),",
+    " plan_json TEXT NOT NULL CHECK (length(plan_json) BETWEEN 1 AND 60000),",
+    " created_at TEXT NOT NULL,",
+    " UNIQUE (user_id, content_hash)",
+    ");",
+    "CREATE INDEX IF NOT EXISTS idx_diet_plans_user_created ON diet_plans(user_id, created_at DESC);"
+].join("\n");
+
+const GENERATION_RATE_LIMIT_SCHEMA = [
+    "CREATE TABLE IF NOT EXISTS ai_generation_attempts (",
+    " id TEXT PRIMARY KEY,",
+    " user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,",
+    " attempted_at TEXT NOT NULL",
+    ");",
+    "CREATE INDEX IF NOT EXISTS idx_ai_generation_attempts_user_time ON ai_generation_attempts(user_id, attempted_at);"
+].join("\n");
+
+const POSTGRES_GENERATION_RATE_LIMIT_SCHEMA = [
+    "CREATE TABLE IF NOT EXISTS ai_generation_attempts (",
+    " id TEXT PRIMARY KEY,",
+    " user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,",
+    " attempted_at TIMESTAMPTZ NOT NULL",
+    ");",
+    "CREATE INDEX IF NOT EXISTS idx_ai_generation_attempts_user_time ON ai_generation_attempts(user_id, attempted_at);"
+].join("\n");
+
+const WORKOUT_IDEMPOTENCY_SCHEMA = [
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_workouts_id_user ON workouts(id, user_id);",
+    "CREATE TABLE IF NOT EXISTS workout_idempotency_keys (",
+    " user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,",
+    " idempotency_key TEXT NOT NULL CHECK (length(idempotency_key) BETWEEN 8 AND 200),",
+    " payload_hash TEXT NOT NULL CHECK (length(payload_hash) = 64),",
+    " workout_id TEXT NOT NULL UNIQUE,",
+    " created_at TEXT NOT NULL,",
+    " PRIMARY KEY (user_id, idempotency_key),",
+    " FOREIGN KEY (workout_id, user_id) REFERENCES workouts(id, user_id) ON DELETE CASCADE",
+    ");",
+    "CREATE INDEX IF NOT EXISTS idx_workout_idempotency_created ON workout_idempotency_keys(created_at);"
+].join("\n");
+
+const POSTGRES_WORKOUT_IDEMPOTENCY_SCHEMA = WORKOUT_IDEMPOTENCY_SCHEMA.replace("created_at TEXT NOT NULL", "created_at TIMESTAMPTZ NOT NULL");
+
+const GENERATION_ATTEMPT_LIMIT = 5;
+const GENERATION_ATTEMPT_WINDOW_MS = 60 * 60 * 1000;
+
+function rateLimitResult(attempts, nowMs) {
+    if (attempts.length < GENERATION_ATTEMPT_LIMIT) {
+        return { allowed: true, remaining: GENERATION_ATTEMPT_LIMIT - attempts.length - 1 };
+    }
+    const oldestAttemptMs = Date.parse(attempts[0].attempted_at);
+    const retryAfterSeconds = Math.max(1, Math.ceil((oldestAttemptMs + GENERATION_ATTEMPT_WINDOW_MS - nowMs) / 1000));
+    return { allowed: false, remaining: 0, retryAfterSeconds };
+}
+
+function consumeSqliteGenerationAttempt(database, userId, nowMs) {
+    const now = new Date(nowMs).toISOString();
+    const cutoff = new Date(nowMs - GENERATION_ATTEMPT_WINDOW_MS).toISOString();
+    database.exec("BEGIN IMMEDIATE");
+    try {
+        database.prepare("DELETE FROM ai_generation_attempts WHERE user_id = ? AND attempted_at <= ?").run(userId, cutoff);
+        const attempts = database.prepare(`SELECT attempted_at FROM ai_generation_attempts
+            WHERE user_id = ? AND attempted_at > ? ORDER BY attempted_at ASC`).all(userId, cutoff);
+        const result = rateLimitResult(attempts, nowMs);
+        if (result.allowed) {
+            database.prepare("INSERT INTO ai_generation_attempts (id, user_id, attempted_at) VALUES (?, ?, ?)")
+                .run(crypto.randomUUID(), userId, now);
+        }
+        database.exec("COMMIT");
+        return result;
+    } catch (error) {
+        database.exec("ROLLBACK");
+        throw error;
+    }
+}
+
+async function consumePostgresGenerationAttempt(pool, userId) {
+    const connection = await pool.connect();
+    try {
+        await connection.query("BEGIN");
+        // Lock the owner row to serialize generation attempts across app instances.
+        await connection.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [userId]);
+        const clock = await connection.query("SELECT clock_timestamp() AS db_now");
+        const dbNow = clock.rows[0].db_now;
+        await connection.query(`DELETE FROM ai_generation_attempts
+            WHERE user_id = $1 AND attempted_at <= $2::timestamptz - INTERVAL '60 minutes'`, [userId, dbNow]);
+        const selected = await connection.query(`SELECT attempted_at,
+            CEIL(EXTRACT(EPOCH FROM (
+                MIN(attempted_at) OVER () + INTERVAL '60 minutes' - $2::timestamptz
+            )))::INTEGER AS retry_after_seconds
+            FROM ai_generation_attempts
+            WHERE user_id = $1 AND attempted_at > $2::timestamptz - INTERVAL '60 minutes'
+            ORDER BY attempted_at ASC`, [userId, dbNow]);
+        const result = rateLimitResult(selected.rows, Date.parse(dbNow));
+        if (!result.allowed) {
+            result.retryAfterSeconds = Math.max(1, Number(selected.rows[0].retry_after_seconds));
+        }
+        if (result.allowed) {
+            await connection.query("INSERT INTO ai_generation_attempts (id, user_id, attempted_at) VALUES ($1, $2, $3::timestamptz)",
+                [crypto.randomUUID(), userId, dbNow]);
+        }
+        await connection.query("COMMIT");
+        return result;
+    } catch (error) {
+        await connection.query("ROLLBACK");
+        throw error;
+    } finally {
+        connection.release();
+    }
+}
+
+function migrateGenerationRateLimit(database) {
+    if (database?.__formfitPostgres) return migrateGenerationRateLimitPostgres(database.pool);
+    database.exec("BEGIN IMMEDIATE");
+    try {
+        if (!database.prepare("SELECT 1 FROM schema_migrations WHERE version = 4").get()) {
+            throw new Error("Diet migration version 4 must be applied before generation rate limit migration version 5.");
+        }
+        if (database.prepare("SELECT 1 FROM schema_migrations WHERE version = 5").get()) {
+            database.exec("COMMIT");
+            return false;
+        }
+        database.exec(GENERATION_RATE_LIMIT_SCHEMA);
+        database.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (5, ?)").run(new Date().toISOString());
+        database.exec("COMMIT");
+        return true;
+    } catch (error) {
+        database.exec("ROLLBACK");
+        throw error;
+    }
+}
+
+async function migrateGenerationRateLimitPostgres(pool) {
+    const connection = await pool.connect();
+    try {
+        await connection.query("BEGIN");
+        const dietVersion = await connection.query("SELECT 1 FROM schema_migrations WHERE version = 4");
+        if (!dietVersion.rowCount) {
+            throw new Error("Diet migration version 4 must be applied before generation rate limit migration version 5.");
+        }
+        const applied = await connection.query("SELECT 1 FROM schema_migrations WHERE version = 5");
+        if (applied.rowCount) {
+            await connection.query("COMMIT");
+            return false;
+        }
+        await connection.query(POSTGRES_GENERATION_RATE_LIMIT_SCHEMA);
+        await connection.query("INSERT INTO schema_migrations(version, applied_at) VALUES (5, NOW())");
+        await connection.query("COMMIT");
+        return true;
+    } catch (error) {
+        await connection.query("ROLLBACK");
+        throw error;
+    } finally {
+        connection.release();
+    }
+}
+
+function migrateWorkoutIdempotency(database) {
+    if (database?.__formfitPostgres) return migrateWorkoutIdempotencyPostgres(database.pool);
+    database.exec("BEGIN IMMEDIATE");
+    try {
+        if (!database.prepare("SELECT 1 FROM schema_migrations WHERE version = 5").get()) throw new Error("Migration version 5 must be applied before version 6.");
+        if (database.prepare("SELECT 1 FROM schema_migrations WHERE version = 6").get()) { database.exec("COMMIT"); return false; }
+        database.exec(WORKOUT_IDEMPOTENCY_SCHEMA);
+        database.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (6, ?)").run(new Date().toISOString());
+        database.exec("COMMIT");
+        return true;
+    } catch (error) { database.exec("ROLLBACK"); throw error; }
+}
+
+async function migrateWorkoutIdempotencyPostgres(pool) {
+    const connection = await pool.connect();
+    try {
+        await connection.query("BEGIN");
+        const dependency = await connection.query("SELECT 1 FROM schema_migrations WHERE version = 5");
+        if (!dependency.rowCount) throw new Error("Migration version 5 must be applied before version 6.");
+        const applied = await connection.query("SELECT 1 FROM schema_migrations WHERE version = 6");
+        if (applied.rowCount) { await connection.query("COMMIT"); return false; }
+        await connection.query(POSTGRES_WORKOUT_IDEMPOTENCY_SCHEMA);
+        await connection.query("INSERT INTO schema_migrations(version, applied_at) VALUES (6, NOW())");
+        await connection.query("COMMIT");
+        return true;
+    } catch (error) { await connection.query("ROLLBACK"); throw error; }
+    finally { connection.release(); }
+}
+
+async function consumeGenerationAttempt(store, userId, nowMs = Date.now()) {
+    if (!Number.isFinite(nowMs)) throw new TypeError("Generation attempt time must be a finite timestamp.");
+    if (store?.isPostgres) return consumePostgresGenerationAttempt(store.pool, userId);
+    if (store?.database?.prepare) return consumeSqliteGenerationAttempt(store.database, userId, nowMs);
+    throw new TypeError("A supported FormFit database store is required.");
+}
 
 function openDatabase(filename) {
     if (filename === undefined && process.env.DATABASE_URL) {
@@ -391,6 +588,7 @@ function createDatabaseStore(database) {
     if (database?.__formfitPostgres) {
         const pool = database.pool;
         const fromClient = (client) => ({
+            isPostgres: true,
             prepare(sql) {
                 return prepared((query, params) => client.query(query, params), sql);
             },
@@ -411,6 +609,7 @@ function createDatabaseStore(database) {
             ready: Promise.resolve()
         });
         const store = fromClient(pool);
+        store.pool = pool;
         store.ready = pool.query(POSTGRES_SCHEMA)
             .then(() => migratePostgresWorkouts(pool))
             .then(() => pool.query("DELETE FROM sessions WHERE expires_at <= $1", [new Date().toISOString()]));
@@ -418,6 +617,8 @@ function createDatabaseStore(database) {
     }
 
     return {
+        isPostgres: false,
+        database,
         ready: Promise.resolve(),
         prepare(sql) {
             const statement = database.prepare(sql);
@@ -472,4 +673,69 @@ async function migratePlannerPostgres(pool) {
     } finally { connection.release(); }
 }
 
-module.exports = { openDatabase, createDatabaseStore, migratePlanner, migratePlannerPostgres, PLANNER_SCHEMA, POSTGRES_SCHEMA };
+function migrateDiet(database) {
+    if (database?.__formfitPostgres) return migrateDietPostgres(database.pool);
+    database.exec("BEGIN IMMEDIATE");
+    try {
+        if (!database.prepare("SELECT 1 FROM schema_migrations WHERE version = 3").get()) {
+            throw new Error("Exercise Planner migration version 3 must be applied before diet migration version 4.");
+        }
+        if (database.prepare("SELECT 1 FROM schema_migrations WHERE version = 4").get()) {
+            database.exec("COMMIT");
+            return false;
+        }
+        database.exec(DIET_SCHEMA);
+        database.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (4, ?)").run(new Date().toISOString());
+        database.exec("COMMIT");
+        return true;
+    } catch (error) {
+        database.exec("ROLLBACK");
+        throw error;
+    }
+}
+
+async function migrateDietPostgres(pool) {
+    const connection = await pool.connect();
+    try {
+        await connection.query("BEGIN");
+        const plannerVersion = await connection.query("SELECT 1 FROM schema_migrations WHERE version = 3");
+        if (!plannerVersion.rowCount) {
+            throw new Error("Exercise Planner migration version 3 must be applied before diet migration version 4.");
+        }
+        const applied = await connection.query("SELECT 1 FROM schema_migrations WHERE version = 4");
+        if (applied.rowCount) {
+            await connection.query("COMMIT");
+            return false;
+        }
+        await connection.query(DIET_SCHEMA);
+        await connection.query("INSERT INTO schema_migrations(version, applied_at) VALUES (4, NOW())");
+        await connection.query("COMMIT");
+        return true;
+    } catch (error) {
+        await connection.query("ROLLBACK");
+        throw error;
+    } finally {
+        connection.release();
+    }
+}
+
+module.exports = {
+    openDatabase,
+    createDatabaseStore,
+    migratePlanner,
+    migratePlannerPostgres,
+    migrateDiet,
+    migrateDietPostgres,
+    migrateGenerationRateLimit,
+    migrateGenerationRateLimitPostgres,
+    migrateWorkoutIdempotency,
+    migrateWorkoutIdempotencyPostgres,
+    consumeGenerationAttempt,
+    GENERATION_RATE_LIMIT_SCHEMA,
+    POSTGRES_GENERATION_RATE_LIMIT_SCHEMA,
+    WORKOUT_IDEMPOTENCY_SCHEMA,
+    POSTGRES_WORKOUT_IDEMPOTENCY_SCHEMA,
+    DIET_SCHEMA,
+    PLANNER_SCHEMA,
+    POSTGRES_SCHEMA
+};

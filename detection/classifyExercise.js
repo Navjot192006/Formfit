@@ -3,7 +3,7 @@ import { EXERCISES } from "../constants.js";
 
 // Experimental, rule-based temporal recognizer. These rules produce candidates,
 // not calibrated probabilities. Every candidate requires user confirmation.
-export const EXERCISE_CLASSIFIER_METHOD = "temporal-pose-rules-v1";
+export const EXERCISE_CLASSIFIER_METHOD = "temporal-pose-rules-v2";
 export const CLASSIFIER_MIN_DURATION_SECONDS = 1.5;
 export const CLASSIFIER_MAX_SAMPLES = 240;
 export const CLASSIFIER_SAMPLE_INTERVAL_SECONDS = 0.12;
@@ -61,14 +61,30 @@ function percentile(values, fraction) {
 }
 
 function directionChanges(values, minimumChange) {
-    let priorDirection = 0;
+    if (!values.length) return 0;
+    let direction = 0;
+    let anchor = values[0];
     let changes = 0;
     for (let index = 1; index < values.length; index += 1) {
-        const delta = values[index] - values[index - 1];
-        const direction = delta >= minimumChange ? 1 : delta <= -minimumChange ? -1 : 0;
-        if (!direction) continue;
-        if (priorDirection && direction !== priorDirection) changes += 1;
-        priorDirection = direction;
+        const value = values[index];
+        if (direction === 0) {
+            if (value - anchor >= minimumChange) direction = 1;
+            else if (anchor - value >= minimumChange) direction = -1;
+            continue;
+        }
+        if (direction > 0) {
+            if (value > anchor) anchor = value;
+            else if (anchor - value >= minimumChange) {
+                changes += 1;
+                direction = -1;
+                anchor = value;
+            }
+        } else if (value < anchor) anchor = value;
+        else if (value - anchor >= minimumChange) {
+            changes += 1;
+            direction = 1;
+            anchor = value;
+        }
     }
     return changes;
 }

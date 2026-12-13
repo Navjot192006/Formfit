@@ -4,9 +4,36 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
-const { openDatabase, createDatabaseStore } = require("./database.cjs");
+const { openDatabase, createDatabaseStore, consumeGenerationAttempt } = require("./database.cjs");
+const { createOpenAiProvider } = require("./ai-provider.cjs");
+const {
+    buildDietPlanInput,
+    dietPlanInstructions,
+    dietPlanSchema,
+    generateRuleBasedDietPlan,
+    validateDietPlan,
+    validateDietaryPreferences
+} = require("./diet-plan-generator.cjs");
+const {
+    assertSupportedRuleProfile,
+    buildExercisePlanInput,
+    exercisePlanInstructions,
+    exercisePlanSchema,
+    generateRuleBasedExercisePlan,
+    getCompatibleExercises,
+    validateGeneratedPlanRules
+} = require("./exercise-plan-generator.cjs");
 const { exercises: EXERCISES } = require("../exercise-config.json");
 const EXERCISE_IDS = new Set(EXERCISES.map(({ id }) => id));
+const { exercises: LIBRARY_EXERCISES } = require("../exercise-library.json");
+const LIBRARY_EXERCISE_IDS = new Set(LIBRARY_EXERCISES.map(({ id }) => id));
+const FITNESS_GOALS = new Set(["muscle-gain", "fat-loss", "general-fitness", "strength", "endurance", "flexibility"]);
+const EXPERIENCE_LEVELS = new Set(["beginner", "intermediate", "advanced"]);
+const PLANNER_EQUIPMENT = new Set(["bodyweight", "dumbbells", "barbell", "resistance-bands", "gym-machines", "kettlebells"]);
+const FITNESS_PROFILE_FIELDS = new Set([
+    "fitnessGoal", "experienceLevel", "equipment", "equipmentCustom", "workoutDays",
+    "durationMinutes", "preferredExerciseIds", "avoidedExerciseIds", "setting"
+]);
 
 const SESSION_COOKIE = "ff_session";
 const LIVE_SERVER_ORIGINS = new Set([
@@ -22,15 +49,26 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const PASSWORD_ITERATIONS = 210000;
 
 class HttpError extends Error {
-    constructor(status, code, message) {
+    constructor(status, code, message, headers = {}, details = {}) {
         super(message);
         this.status = status;
         this.code = code;
+        this.headers = headers;
+        this.details = details;
     }
 }
 
-function fail(status, code, message) {
-    throw new HttpError(status, code, message);
+function fail(status, code, message, headers = {}, details = {}) {
+    throw new HttpError(status, code, message, headers, details);
+}
+
+async function enforceGenerationRateLimit(db, userId, nowMs = Date.now()) {
+    const result = await consumeGenerationAttempt(db, userId, nowMs);
+    if (!result.allowed) {
+        fail(429, "GENERATION_RATE_LIMITED", "You have reached the limit of 5 AI or rules-based generation attempts in 60 minutes.", {
+            "Retry-After": String(result.retryAfterSeconds)
+        }, { retryAfterSeconds: result.retryAfterSeconds });
+    }
 }
 
 function isUniqueViolation(error) {
@@ -181,7 +219,7 @@ async function requireTeacher(req, db) {
 }
 
 
-function validatedOrigin(req) {
+function validatedOrigin(req, configuredFrontendOrigins = process.env.FRONTEND_ORIGIN || "") {
     const origin = req.headers.origin;
     if (!origin) return null;
 
@@ -201,9 +239,7 @@ function validatedOrigin(req) {
         && parsed.protocol === protocol;
 
     // Allow configured production frontend origins.
-    const productionOrigins = (
-        process.env.FRONTEND_ORIGIN || ""
-    )
+    const productionOrigins = configuredFrontendOrigins
         .split(",")
         .map(value => value.trim())
         .filter(Boolean);
@@ -228,15 +264,15 @@ function validatedOrigin(req) {
 }
 
 
-function applyApiCors(req, res) {
-    const origin = validatedOrigin(req);
+function applyApiCors(req, res, configuredFrontendOrigins) {
+    const origin = validatedOrigin(req, configuredFrontendOrigins);
     if (!origin) return;
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Credentials", "true");
     res.setHeader("Vary", "Origin");
     if (req.method.toUpperCase() === "OPTIONS") {
         res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
-        res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+        res.setHeader("Access-Control-Allow-Headers", "Content-Type, Idempotency-Key");
         res.setHeader("Access-Control-Max-Age", "600");
     }
 }
@@ -314,6 +350,396 @@ function validateAdminProfileChanges(body) {
     if (Object.hasOwn(body, "name")) changes.name = requireString(body.name, "Name", 2, 60);
     if (Object.hasOwn(body, "email")) changes.email = normalizeEmail(body.email);
     return changes;
+}
+
+function validatePlannerList(value, field, allowedValues, maxItems) {
+    if (!Array.isArray(value) || value.length > maxItems) {
+        fail(400, "VALIDATION_ERROR", `${field} must be a list of at most ${maxItems} supported values.`);
+    }
+    const values = value.map((item) => {
+        if (typeof item !== "string" || !allowedValues.has(item)) {
+            fail(400, "VALIDATION_ERROR", `${field} contains an unsupported value.`);
+        }
+        return item;
+    });
+    if (new Set(values).size !== values.length) {
+        fail(400, "VALIDATION_ERROR", `${field} cannot contain duplicate values.`);
+    }
+    return values;
+}
+
+function parseStoredStringList(value) {
+    const parsed = JSON.parse(value || "[]");
+    if (!Array.isArray(parsed)) throw new Error("Stored fitness profile list is invalid.");
+    return parsed;
+}
+
+function validateFitnessProfile(body, existingRow) {
+    const keys = Object.keys(body);
+    if (!keys.length || keys.some((key) => !FITNESS_PROFILE_FIELDS.has(key))) {
+        fail(400, "VALIDATION_ERROR", "Provide supported fitness profile fields only.");
+    }
+
+    const existing = existingRow ? {
+        fitnessGoal: existingRow.fitness_goal,
+        experienceLevel: existingRow.experience_level,
+        equipment: parseStoredStringList(existingRow.equipment),
+        equipmentCustom: existingRow.equipment_custom,
+        workoutDays: Number(existingRow.workout_days),
+        durationMinutes: Number(existingRow.duration_minutes),
+        preferredExerciseIds: parseStoredStringList(existingRow.preferred_exercise_ids),
+        avoidedExerciseIds: parseStoredStringList(existingRow.avoided_exercise_ids),
+        setting: existingRow.setting
+    } : {};
+    const value = (field, fallback) => Object.hasOwn(body, field) ? body[field] : (existing ? existing[field] : fallback);
+
+    const fitnessGoal = value("fitnessGoal");
+    if (typeof fitnessGoal !== "string" || !FITNESS_GOALS.has(fitnessGoal)) {
+        fail(400, "VALIDATION_ERROR", "Choose a supported fitness goal.");
+    }
+    const experienceLevel = value("experienceLevel");
+    if (typeof experienceLevel !== "string" || !EXPERIENCE_LEVELS.has(experienceLevel)) {
+        fail(400, "VALIDATION_ERROR", "Choose a supported experience level.");
+    }
+
+    const equipment = validatePlannerList(value("equipment", []), "Equipment", PLANNER_EQUIPMENT, PLANNER_EQUIPMENT.size);
+    const equipmentCustom = requireString(value("equipmentCustom", ""), "Custom equipment", 0, 80);
+    const workoutDays = value("workoutDays");
+    if (!Number.isInteger(workoutDays) || workoutDays < 2 || workoutDays > 6) {
+        fail(400, "VALIDATION_ERROR", "Workout days must be a whole number from 2 to 6.");
+    }
+    const durationMinutes = value("durationMinutes");
+    if (![15, 30, 45, 60, 90].includes(durationMinutes)) {
+        fail(400, "VALIDATION_ERROR", "Workout duration must be 15, 30, 45, 60, or 90 minutes.");
+    }
+
+    const preferredExerciseIds = validatePlannerList(
+        value("preferredExerciseIds", []), "Preferred exercises", LIBRARY_EXERCISE_IDS, LIBRARY_EXERCISE_IDS.size
+    );
+    const avoidedExerciseIds = validatePlannerList(
+        value("avoidedExerciseIds", []), "Avoided exercises", LIBRARY_EXERCISE_IDS, LIBRARY_EXERCISE_IDS.size
+    );
+    if (preferredExerciseIds.some((id) => avoidedExerciseIds.includes(id))) {
+        fail(400, "VALIDATION_ERROR", "An exercise cannot be both preferred and avoided.");
+    }
+
+    const setting = value("setting", "");
+    if (!new Set(["", "home", "gym"]).has(setting)) {
+        fail(400, "VALIDATION_ERROR", "Setting must be home, gym, or empty.");
+    }
+
+    return {
+        fitnessGoal, experienceLevel, equipment, equipmentCustom, workoutDays,
+        durationMinutes, preferredExerciseIds, avoidedExerciseIds, setting
+    };
+}
+
+function mapFitnessProfile(row) {
+    if (!row) return null;
+    return {
+        userId: row.user_id,
+        fitnessGoal: row.fitness_goal,
+        experienceLevel: row.experience_level,
+        equipment: parseStoredStringList(row.equipment),
+        equipmentCustom: row.equipment_custom,
+        workoutDays: Number(row.workout_days),
+        durationMinutes: Number(row.duration_minutes),
+        preferredExerciseIds: parseStoredStringList(row.preferred_exercise_ids),
+        avoidedExerciseIds: parseStoredStringList(row.avoided_exercise_ids),
+        setting: row.setting,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at
+    };
+}
+
+const FITNESS_PROFILE_SQL = `SELECT user_id, fitness_goal, experience_level, equipment, equipment_custom,
+    workout_days, duration_minutes, preferred_exercise_ids, avoided_exercise_ids, setting, created_at, updated_at
+    FROM user_fitness_profiles WHERE user_id = ?`;
+
+const PLAN_STATUSES = new Set(["draft", "active", "archived"]);
+const PLAN_INPUT_FIELDS = new Set([
+    "name", "fitnessGoal", "experienceLevel", "status", "notes", "startDate", "days"
+]);
+const PLAN_DAY_FIELDS = new Set(["dayOfWeek", "isRestDay", "title", "sortOrder", "exercises"]);
+const PLAN_EXERCISE_FIELDS = new Set([
+    "exerciseId", "sortOrder", "sets", "reps", "durationSeconds", "restSeconds", "notes"
+]);
+const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+function currentWeekStartDate() {
+    const date = new Date();
+    date.setUTCHours(0, 0, 0, 0);
+    date.setUTCDate(date.getUTCDate() - date.getUTCDay());
+    return date.toISOString().slice(0, 10);
+}
+
+function validatePlanStartDate(value) {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        fail(400, "VALIDATION_ERROR", "Start date must use YYYY-MM-DD format.");
+    }
+    const date = new Date(`${value}T00:00:00.000Z`);
+    if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value || date.getUTCDay() !== 0) {
+        fail(400, "VALIDATION_ERROR", "Start date must be a valid Sunday at the beginning of the plan week.");
+    }
+    return value;
+}
+
+function planEndDate(startDate) {
+    const date = new Date(`${startDate}T00:00:00.000Z`);
+    date.setUTCDate(date.getUTCDate() + 6);
+    return date.toISOString().slice(0, 10);
+}
+
+function validatePlanExercise(value, index) {
+    if (!value || typeof value !== "object" || Array.isArray(value) ||
+        Object.keys(value).some((key) => !PLAN_EXERCISE_FIELDS.has(key))) {
+        fail(400, "VALIDATION_ERROR", "Each planned exercise must contain supported fields only.");
+    }
+    if (typeof value.exerciseId !== "string" || !LIBRARY_EXERCISE_IDS.has(value.exerciseId)) {
+        fail(400, "VALIDATION_ERROR", "Choose a supported exercise from the exercise library.");
+    }
+    const sortOrder = value.sortOrder === undefined ? index : value.sortOrder;
+    if (!Number.isInteger(sortOrder) || sortOrder < 0 || sortOrder > 100) {
+        fail(400, "VALIDATION_ERROR", "Exercise order must be a whole number from 0 to 100.");
+    }
+    if (!Number.isInteger(value.sets) || value.sets < 1 || value.sets > 20) {
+        fail(400, "VALIDATION_ERROR", "Sets must be a whole number from 1 to 20.");
+    }
+    const reps = value.reps === undefined ? null : value.reps;
+    if (reps !== null && (!Number.isInteger(reps) || reps < 1 || reps > 100)) {
+        fail(400, "VALIDATION_ERROR", "Reps must be null or a whole number from 1 to 100.");
+    }
+    const durationSeconds = value.durationSeconds === undefined ? null : value.durationSeconds;
+    if (durationSeconds !== null && (!Number.isInteger(durationSeconds) || durationSeconds < 1 || durationSeconds > 7200)) {
+        fail(400, "VALIDATION_ERROR", "Duration must be null or a whole number from 1 to 7200 seconds.");
+    }
+    if (reps === null && durationSeconds === null) {
+        fail(400, "VALIDATION_ERROR", "Each exercise needs reps, duration, or both.");
+    }
+    const restSeconds = value.restSeconds === undefined ? 60 : value.restSeconds;
+    if (!Number.isInteger(restSeconds) || restSeconds < 0 || restSeconds > 600) {
+        fail(400, "VALIDATION_ERROR", "Rest must be a whole number from 0 to 600 seconds.");
+    }
+    return {
+        exerciseId: value.exerciseId,
+        sortOrder,
+        sets: value.sets,
+        reps,
+        durationSeconds,
+        restSeconds,
+        notes: value.notes === undefined ? "" : requireString(value.notes, "Exercise notes", 0, 200)
+    };
+}
+
+function validatePlanDays(days) {
+    if (!Array.isArray(days) || days.length !== 7) {
+        fail(400, "VALIDATION_ERROR", "A weekly plan must contain exactly seven weekday entries.");
+    }
+    const seenDays = new Set();
+    const seenDayOrder = new Set();
+    const validatedDays = days.map((day) => {
+        if (!day || typeof day !== "object" || Array.isArray(day) ||
+            Object.keys(day).some((key) => !PLAN_DAY_FIELDS.has(key))) {
+            fail(400, "VALIDATION_ERROR", "Each weekday must contain supported fields only.");
+        }
+        if (!Number.isInteger(day.dayOfWeek) || day.dayOfWeek < 0 || day.dayOfWeek > 6 || seenDays.has(day.dayOfWeek)) {
+            fail(400, "VALIDATION_ERROR", "Weekdays must include each day number from 0 (Sunday) to 6 (Saturday) exactly once.");
+        }
+        seenDays.add(day.dayOfWeek);
+        if (typeof day.isRestDay !== "boolean") {
+            fail(400, "VALIDATION_ERROR", "Each weekday must specify whether it is a rest day.");
+        }
+        const sortOrder = day.sortOrder === undefined ? day.dayOfWeek : day.sortOrder;
+        if (!Number.isInteger(sortOrder) || sortOrder < 0 || sortOrder > 6 || seenDayOrder.has(sortOrder)) {
+            fail(400, "VALIDATION_ERROR", "Weekday order must be a unique whole number from 0 to 6.");
+        }
+        seenDayOrder.add(sortOrder);
+        let exercises;
+        if (day.exercises === undefined && day.isRestDay) exercises = [];
+        else if (Array.isArray(day.exercises)) exercises = day.exercises;
+        else fail(400, "VALIDATION_ERROR", "Each weekday must contain an exercises list.");
+        if (exercises.length > 101) {
+            fail(400, "VALIDATION_ERROR", "A weekday can contain at most 101 exercises.");
+        }
+        if (day.isRestDay && exercises.length !== 0) {
+            fail(400, "VALIDATION_ERROR", "Rest days cannot contain exercises.");
+        }
+        if (!day.isRestDay && exercises.length === 0) {
+            fail(400, "VALIDATION_ERROR", "Workout days must contain at least one exercise.");
+        }
+        const validatedExercises = exercises.map(validatePlanExercise);
+        if (new Set(validatedExercises.map(({ sortOrder: order }) => order)).size !== validatedExercises.length) {
+            fail(400, "VALIDATION_ERROR", "Exercise order values must be unique within each weekday.");
+        }
+        return {
+            dayOfWeek: day.dayOfWeek,
+            isRestDay: day.isRestDay,
+            title: day.title === undefined ? "" : requireString(day.title, "Weekday title", 0, 40),
+            sortOrder,
+            exercises: validatedExercises
+        };
+    });
+    if (seenDays.size !== 7) fail(400, "VALIDATION_ERROR", "A weekly plan must include every weekday exactly once.");
+    return validatedDays.sort((first, second) => first.dayOfWeek - second.dayOfWeek);
+}
+
+function validatePlanValues(body, existingPlan = null, existingDays = null) {
+    const keys = Object.keys(body);
+    if (!keys.length || keys.some((key) => !PLAN_INPUT_FIELDS.has(key))) {
+        fail(400, "VALIDATION_ERROR", "Provide supported plan fields only.");
+    }
+    const value = (field, fallback) => Object.hasOwn(body, field) ? body[field] : (existingPlan ? existingPlan[field] : fallback);
+    const startDate = validatePlanStartDate(value("startDate", currentWeekStartDate()));
+    const fitnessGoal = value("fitnessGoal", null);
+    if (fitnessGoal !== null && (typeof fitnessGoal !== "string" || !FITNESS_GOALS.has(fitnessGoal))) {
+        fail(400, "VALIDATION_ERROR", "Choose a supported fitness goal or null.");
+    }
+    const experienceLevel = value("experienceLevel", null);
+    if (experienceLevel !== null && (typeof experienceLevel !== "string" || !EXPERIENCE_LEVELS.has(experienceLevel))) {
+        fail(400, "VALIDATION_ERROR", "Choose a supported experience level or null.");
+    }
+    const status = value("status", "draft");
+    if (typeof status !== "string" || !PLAN_STATUSES.has(status)) {
+        fail(400, "VALIDATION_ERROR", "Plan status must be draft, active, or archived.");
+    }
+    const name = value("name", `Week of ${startDate}`);
+    const cleanName = requireString(name, "Plan name", 1, 80);
+    const notes = requireString(value("notes", ""), "Plan notes", 0, 400);
+    const daysInput = Object.hasOwn(body, "days") ? body.days : existingDays;
+    if (daysInput === null) fail(400, "VALIDATION_ERROR", "A weekly plan must contain seven weekday entries.");
+    const days = validatePlanDays(daysInput);
+    return { name: cleanName, fitnessGoal, experienceLevel, status, notes, startDate, endDate: planEndDate(startDate), days };
+}
+
+function mapPlanRow(row) {
+    return {
+        id: row.id,
+        userId: row.user_id,
+        name: row.name,
+        fitnessGoal: row.fitness_goal,
+        experienceLevel: row.experience_level,
+        creationMethod: row.creation_method,
+        startDate: row.start_date,
+        endDate: row.end_date,
+        status: row.status,
+        notes: row.notes,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at
+    };
+}
+
+async function readPlan(db, userId, planId, { includeCompletions = false } = {}) {
+    const row = await db.prepare("SELECT * FROM exercise_plans WHERE id = ? AND user_id = ?").get(planId, userId);
+    if (!row) return null;
+    const days = await db.prepare(`SELECT * FROM planned_workout_days
+        WHERE plan_id = ? AND user_id = ? ORDER BY day_of_week`).all(planId, userId);
+    const exercises = await db.prepare(`SELECT * FROM planned_exercises
+        WHERE plan_id = ? AND user_id = ? ORDER BY day_id, sort_order`).all(planId, userId);
+    const completions = includeCompletions
+        ? await db.prepare(`SELECT id, planned_exercise_id, source, workout_id, completed_at
+            FROM exercise_completions WHERE user_id = ? AND plan_id = ?`).all(userId, planId)
+        : [];
+    const completionsByExercise = new Map(completions.map((completion) => [completion.planned_exercise_id, {
+        id: completion.id,
+        source: completion.source,
+        workoutId: completion.workout_id,
+        completedAt: completion.completed_at
+    }]));
+    const exercisesByDay = new Map(days.map((day) => [day.id, []]));
+    for (const exercise of exercises) exercisesByDay.get(exercise.day_id)?.push({
+        id: exercise.id,
+        exerciseId: exercise.exercise_id,
+        sortOrder: Number(exercise.sort_order),
+        sets: Number(exercise.sets),
+        reps: exercise.reps === null ? null : Number(exercise.reps),
+        durationSeconds: exercise.duration_seconds === null ? null : Number(exercise.duration_seconds),
+        restSeconds: Number(exercise.rest_seconds),
+        notes: exercise.notes,
+        ...(includeCompletions ? { completion: completionsByExercise.get(exercise.id) || null } : {})
+    });
+    return {
+        ...mapPlanRow(row),
+        days: days.map((day) => ({
+            id: day.id,
+            dayOfWeek: Number(day.day_of_week),
+            dayName: WEEKDAY_NAMES[Number(day.day_of_week)],
+            isRestDay: Number(day.is_rest_day) === 1,
+            title: day.title,
+            sortOrder: Number(day.sort_order),
+            exercises: exercisesByDay.get(day.id) || []
+        }))
+    };
+}
+
+function daysForPlanValidation(plan) {
+    return plan.days.map((day) => ({
+        dayOfWeek: day.dayOfWeek,
+        isRestDay: day.isRestDay,
+        title: day.title,
+        sortOrder: day.sortOrder,
+        exercises: day.exercises.map(({ exerciseId, sortOrder, sets, reps, durationSeconds, restSeconds, notes }) => ({
+            exerciseId, sortOrder, sets, reps, durationSeconds, restSeconds, notes
+        }))
+    }));
+}
+
+async function insertPlanDays(db, userId, planId, days) {
+    for (const day of days) {
+        const dayId = crypto.randomUUID();
+        await db.prepare(`INSERT INTO planned_workout_days
+            (id, plan_id, user_id, day_of_week, is_rest_day, title, sort_order)
+            VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
+            dayId, planId, userId, day.dayOfWeek, day.isRestDay ? 1 : 0, day.title, day.sortOrder
+        );
+        for (const exercise of day.exercises) {
+            await db.prepare(`INSERT INTO planned_exercises
+                (id, day_id, plan_id, user_id, exercise_id, sort_order, sets, reps, duration_seconds, rest_seconds, notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+                crypto.randomUUID(), dayId, planId, userId, exercise.exerciseId, exercise.sortOrder,
+                exercise.sets, exercise.reps, exercise.durationSeconds, exercise.restSeconds, exercise.notes
+            );
+        }
+    }
+}
+
+function validateCompletionBody(body) {
+    const allowed = new Set(["source", "workoutId", "workout_id"]);
+    const keys = Object.keys(body);
+    if (!keys.length || keys.some((key) => !allowed.has(key))) {
+        fail(400, "VALIDATION_ERROR", "Provide a supported completion source and optional workout ID only.");
+    }
+    if (typeof body.source !== "string" || !["manual", "analyzer"].includes(body.source)) {
+        fail(400, "VALIDATION_ERROR", "Completion source must be manual or analyzer.");
+    }
+    if (Object.hasOwn(body, "workoutId") && Object.hasOwn(body, "workout_id")) {
+        fail(400, "VALIDATION_ERROR", "Provide the workout ID only once.");
+    }
+    const hasWorkoutId = Object.hasOwn(body, "workoutId") || Object.hasOwn(body, "workout_id");
+    const workoutId = Object.hasOwn(body, "workoutId") ? body.workoutId : body.workout_id;
+    return {
+        source: body.source,
+        workoutId: hasWorkoutId ? requireString(workoutId, "Workout ID", 1, 100) : null
+    };
+}
+
+function mapCompletion(row) {
+    return {
+        id: row.id,
+        userId: row.user_id,
+        planId: row.plan_id,
+        plannedExerciseId: row.planned_exercise_id,
+        exerciseId: row.exercise_id,
+        workoutId: row.workout_id,
+        source: row.source,
+        completedAt: row.completed_at
+    };
+}
+
+async function ownedPlannedExercise(db, userId, planId, plannedExerciseId) {
+    return db.prepare(`SELECT pe.id, pe.exercise_id FROM planned_exercises AS pe
+        INNER JOIN exercise_plans AS p ON p.id = pe.plan_id AND p.user_id = pe.user_id
+        WHERE p.id = ? AND p.user_id = ? AND pe.id = ? AND pe.plan_id = ?`)
+        .get(planId, userId, plannedExerciseId, planId);
 }
 
 function validateNumber(value, field, min, max) {
@@ -655,7 +1081,7 @@ async function insertWorkout(db, owner, data, options = {}) {
                 .get(owner.guestId, options.legacyId);
         if (existing) return mapWorkout(db, existing);
     }
-    const id = crypto.randomUUID();
+    const id = options.id || crypto.randomUUID();
     const date = options.date || new Date().toISOString();
     await db.prepare(
         "INSERT INTO workouts (id, user_id, guest_id, date, title, notes, exercise, form_score, rep_count, range_of_motion, tempo, duration_seconds, best_hold_seconds, details_json, legacy_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -808,6 +1234,9 @@ function createApp(options = {}) {
     const db = createDatabaseStore(database);
     const publicRoot = options.publicRoot || path.resolve(__dirname, "..");
     const googleVerifier = options.googleVerifier || ((credential) => verifyGoogleCredential(credential));
+    const generatingExercisePlans = new Set();
+    const generatingDietPlans = new Set();
+    const configuredFrontendOrigins = options.frontendOrigin;
 
     async function handler(req, res) {
         res.setHeader("X-Content-Type-Options", "nosniff");
@@ -827,7 +1256,7 @@ function createApp(options = {}) {
 
             const method = req.method.toUpperCase();
             const route = url.pathname;
-            applyApiCors(req, res);
+            applyApiCors(req, res, configuredFrontendOrigins);
             if (method === "OPTIONS") {
                 sendNoContent(res);
                 return;
@@ -841,6 +1270,11 @@ function createApp(options = {}) {
                 "/api/auth/logout": ["POST"],
                 "/api/auth/profile": ["PATCH"],
                 "/api/auth/account": ["DELETE"],
+                "/api/planner/profile": ["GET", "PATCH"],
+                "/api/plans/generate": ["POST"],
+                "/api/diet/generate": ["POST"],
+                "/api/diet/plans": ["GET", "POST"],
+                "/api/plans": ["GET", "POST"],
                 "/api/admin/users": ["GET"],
                 "/api/workouts": ["GET", "POST", "DELETE"],
                 "/api/workouts/import": ["POST"]
@@ -1089,6 +1523,484 @@ function createApp(options = {}) {
                 return;
             }
 
+            if (route === "/api/planner/profile" && method === "GET") {
+                const user = await requireUser(req, db);
+                const row = await db.prepare(FITNESS_PROFILE_SQL).get(user.id);
+                sendJson(res, 200, { profile: mapFitnessProfile(row) });
+                return;
+            }
+
+            if (route === "/api/planner/profile" && method === "PATCH") {
+                const user = await requireUser(req, db);
+                const body = await readJson(req);
+                const profile = await db.transaction(async (tx) => {
+                    const existing = await tx.prepare(FITNESS_PROFILE_SQL).get(user.id);
+                    const values = validateFitnessProfile(body, existing);
+                    const now = new Date().toISOString();
+                    await tx.prepare(`INSERT INTO user_fitness_profiles (
+                        user_id, fitness_goal, experience_level, equipment, equipment_custom, workout_days,
+                        duration_minutes, preferred_exercise_ids, avoided_exercise_ids, setting, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (user_id) DO UPDATE SET
+                        fitness_goal = excluded.fitness_goal,
+                        experience_level = excluded.experience_level,
+                        equipment = excluded.equipment,
+                        equipment_custom = excluded.equipment_custom,
+                        workout_days = excluded.workout_days,
+                        duration_minutes = excluded.duration_minutes,
+                        preferred_exercise_ids = excluded.preferred_exercise_ids,
+                        avoided_exercise_ids = excluded.avoided_exercise_ids,
+                        setting = excluded.setting,
+                        updated_at = excluded.updated_at`).run(
+                        user.id,
+                        values.fitnessGoal,
+                        values.experienceLevel,
+                        JSON.stringify(values.equipment),
+                        values.equipmentCustom,
+                        values.workoutDays,
+                        values.durationMinutes,
+                        JSON.stringify(values.preferredExerciseIds),
+                        JSON.stringify(values.avoidedExerciseIds),
+                        values.setting,
+                        now,
+                        now
+                    );
+                    return mapFitnessProfile(await tx.prepare(FITNESS_PROFILE_SQL).get(user.id));
+                });
+                sendJson(res, 200, { profile });
+                return;
+            }
+
+            if (route === "/api/diet/generate" && method === "POST") {
+                const user = await requireUser(req, db);
+                if (url.searchParams.size) fail(400, "VALIDATION_ERROR", "Diet generation does not accept query parameters.");
+                const body = await readJson(req);
+                const preferences = validateDietaryPreferences(body);
+                if (preferences.error) {
+                    const missing = !body || typeof body !== "object" || Array.isArray(body) || !Object.hasOwn(body, "dietaryPreference") || !Object.hasOwn(body, "allergies");
+                    fail(400, missing ? "DIETARY_PREFERENCES_REQUIRED" : "VALIDATION_ERROR", preferences.error);
+                }
+                if (generatingDietPlans.has(user.id)) {
+                    fail(409, "GENERATION_IN_PROGRESS", "A diet preview is already being generated for this account.");
+                }
+                generatingDietPlans.add(user.id);
+                try {
+                    const profileRow = await db.prepare(FITNESS_PROFILE_SQL).get(user.id);
+                    if (!profileRow) fail(409, "PROFILE_REQUIRED", "Save your fitness profile before generating a diet preview.");
+                    const profile = mapFitnessProfile(profileRow);
+                    await enforceGenerationRateLimit(db, user.id, typeof options.generationNow === "function" ? options.generationNow() : Date.now());
+                    let provider = null;
+                    let generated = null;
+                    let generationSource = "ai";
+                    try {
+                        provider = options.dietPlanProvider || createOpenAiProvider();
+                        generated = await provider.generateStructuredOutput({
+                            schemaName: "formfit_indian_daily_diet_plan",
+                            schema: dietPlanSchema(),
+                            instructions: dietPlanInstructions(),
+                            input: buildDietPlanInput(profile, preferences.value)
+                        });
+                    } catch {
+                        generated = null;
+                        generationSource = "rules";
+                    }
+
+                    let validated = generationSource === "ai" ? validateDietPlan(generated, preferences.value) : null;
+                    if (!validated && generationSource === "ai") generationSource = "rules";
+                    if (generationSource === "rules") {
+                        try {
+                            generated = generateRuleBasedDietPlan(profile, preferences.value);
+                            validated = validateDietPlan({ meals: generated.meals }, preferences.value);
+                        } catch {
+                            validated = null;
+                        }
+                        if (!validated) fail(422, "NO_SAFE_DIET_PLAN", "FormFit could not create a meal plan that matches the supplied dietary preference and allergies. Review those details and try again.");
+                    }
+                    sendJson(res, 200, {
+                        preview: {
+                            ...validated,
+                            fitnessGoal: profile.fitnessGoal,
+                            dietaryPreference: preferences.value.dietaryPreference,
+                            allergies: preferences.value.allergies,
+                            note: "General food-planning information only. Nutrition values are estimates, not medical advice or individualized targets."
+                        },
+                        generation: {
+                            source: generationSource,
+                            provider: generationSource === "ai" ? (provider.provider || "openai") : null,
+                            model: generationSource === "ai" ? (provider.model || null) : null,
+                            ...(generationSource === "rules" ? { notice: "AI generation was unavailable or its draft failed validation. This preview was created with FormFit rules." } : {})
+                        }
+                    });
+                } finally {
+                    generatingDietPlans.delete(user.id);
+                }
+                return;
+            }
+
+            if (route === "/api/diet/plans" && (method === "GET" || method === "POST")) {
+                const user = await requireUser(req, db);
+                if (url.searchParams.size) fail(400, "VALIDATION_ERROR", "Diet plan history does not accept query parameters.");
+                if (method === "GET") {
+                    const rows = await db.prepare(`SELECT id, plan_json, created_at FROM diet_plans
+                        WHERE user_id = ? ORDER BY created_at DESC`).all(user.id);
+                    const plans = rows.map((row) => ({
+                        id: row.id,
+                        ...JSON.parse(row.plan_json),
+                        createdAt: row.created_at
+                    }));
+                    sendJson(res, 200, { plans });
+                    return;
+                }
+
+                const body = await readJson(req);
+                if (!body || typeof body !== "object" || Array.isArray(body) ||
+                    Object.keys(body).some((key) => !["approved", "preview"].includes(key)) ||
+                    body.approved !== true || !body.preview || typeof body.preview !== "object" || Array.isArray(body.preview)) {
+                    fail(400, "VALIDATION_ERROR", "Explicitly approve a complete diet preview before saving it.");
+                }
+                const preview = body.preview;
+                if (Object.keys(preview).some((key) => !["period", "fitnessGoal", "dietaryPreference", "allergies", "meals", "nutrition", "note"].includes(key)) ||
+                    preview.period !== "one-day" || !Array.isArray(preview.meals) || !preview.nutrition || typeof preview.nutrition !== "object") {
+                    fail(400, "VALIDATION_ERROR", "The submitted diet preview has unsupported or missing fields.");
+                }
+
+                try {
+                    const savedPlan = await db.transaction(async (tx) => {
+                        const profileRow = await tx.prepare(FITNESS_PROFILE_SQL).get(user.id);
+                        if (!profileRow) fail(409, "PROFILE_REQUIRED", "Save your fitness profile before saving a diet plan.");
+                        const profile = mapFitnessProfile(profileRow);
+                        if (preview.fitnessGoal !== profile.fitnessGoal) {
+                            fail(400, "VALIDATION_ERROR", "The diet preview no longer matches your saved fitness goal. Generate it again.");
+                        }
+                        const preferences = validateDietaryPreferences({
+                            dietaryPreference: preview.dietaryPreference,
+                            allergies: preview.allergies
+                        });
+                        if (preferences.error) fail(400, "VALIDATION_ERROR", preferences.error);
+                        const validated = validateDietPlan({ meals: preview.meals }, preferences.value);
+                        if (!validated) fail(400, "VALIDATION_ERROR", "The diet preview failed the current dietary, serving, or nutrition checks.");
+                        const nutrition = preview.nutrition;
+                        const nutritionMatches = nutrition.calories === validated.nutrition.calories &&
+                            nutrition.proteinG === validated.nutrition.proteinG &&
+                            nutrition.carbohydratesG === validated.nutrition.carbohydratesG &&
+                            nutrition.fatG === validated.nutrition.fatG &&
+                            nutrition.isEstimate === true && nutrition.label === validated.nutrition.label &&
+                            Object.keys(nutrition).every((key) => ["calories", "proteinG", "carbohydratesG", "fatG", "isEstimate", "label"].includes(key));
+                        if (!nutritionMatches) fail(400, "VALIDATION_ERROR", "The nutrition estimates do not match the validated meal servings.");
+
+                        // Persist only meal content and recalculated estimates; request-only
+                        // dietary preferences, allergy selections, and profile context are omitted.
+                        const persistedPlan = {
+                            period: validated.period,
+                            meals: validated.meals,
+                            nutrition: validated.nutrition
+                        };
+                        const planJson = JSON.stringify(persistedPlan);
+                        const contentHash = crypto.createHash("sha256").update(planJson).digest("hex");
+                        const id = crypto.randomUUID();
+                        const createdAt = new Date().toISOString();
+                        await tx.prepare(`INSERT INTO diet_plans (id, user_id, content_hash, plan_json, created_at)
+                            VALUES (?, ?, ?, ?, ?)`).run(id, user.id, contentHash, planJson, createdAt);
+                        return { id, ...persistedPlan, createdAt };
+                    });
+                    sendJson(res, 201, { plan: savedPlan });
+                } catch (error) {
+                    if (isUniqueViolation(error)) fail(409, "DIET_PLAN_DUPLICATE", "This exact diet plan has already been saved to your history.");
+                    throw error;
+                }
+                return;
+            }
+
+            if (route === "/api/plans/generate" && method === "POST") {
+                const user = await requireUser(req, db);
+                if (url.searchParams.size) fail(400, "VALIDATION_ERROR", "Plan generation does not accept query parameters.");
+                const body = await readJson(req);
+                if (!body || typeof body !== "object" || Array.isArray(body) ||
+                    Object.keys(body).some((key) => key !== "startDate")) {
+                    fail(400, "VALIDATION_ERROR", "Only an optional startDate may be provided; the saved profile is used for generation.");
+                }
+                const startDate = Object.hasOwn(body, "startDate")
+                    ? validatePlanStartDate(body.startDate)
+                    : currentWeekStartDate();
+                if (generatingExercisePlans.has(user.id)) {
+                    fail(409, "GENERATION_IN_PROGRESS", "A plan is already being generated for this account.");
+                }
+                generatingExercisePlans.add(user.id);
+                try {
+                    const profileRow = await db.prepare(FITNESS_PROFILE_SQL).get(user.id);
+                    if (!profileRow) fail(409, "PROFILE_REQUIRED", "Save your fitness profile before generating a plan.");
+                    const profile = mapFitnessProfile(profileRow);
+                    try {
+                        assertSupportedRuleProfile(profile);
+                    } catch (error) {
+                        fail(422, "PROFILE_UNSUPPORTED", error.message || "Update your saved fitness profile before generating a plan.");
+                    }
+                    const candidates = getCompatibleExercises(profile, LIBRARY_EXERCISES);
+                    if (!candidates.length) {
+                        fail(422, "NO_COMPATIBLE_EXERCISES", "Your profile has no catalog exercises matching its equipment and experience. Update your profile and try again.");
+                    }
+
+                    await enforceGenerationRateLimit(db, user.id, typeof options.generationNow === "function" ? options.generationNow() : Date.now());
+                    let provider = null;
+                    let generated = null;
+                    let generationSource = "ai";
+                    try {
+                        provider = options.exercisePlanProvider || createOpenAiProvider();
+                        generated = await provider.generateStructuredOutput({
+                            schemaName: "formfit_weekly_exercise_plan",
+                            schema: exercisePlanSchema(candidates),
+                            instructions: exercisePlanInstructions(),
+                            input: buildExercisePlanInput(profile, candidates, startDate)
+                        });
+                    } catch (error) {
+                        // Provider messages can contain vendor details. The rule-based fallback
+                        // is deterministic and does not require credentials or network access.
+                        generated = null;
+                        generationSource = "rules";
+                    }
+
+                    let values;
+                    const validateDraft = (draft) => {
+                        if (!draft || typeof draft !== "object" || Array.isArray(draft) ||
+                            Object.keys(draft).some((key) => !["name", "notes", "days"].includes(key))) return null;
+                        try {
+                            const validated = validatePlanValues({
+                                name: draft.name,
+                                fitnessGoal: profile.fitnessGoal,
+                                experienceLevel: profile.experienceLevel,
+                                status: "draft",
+                                notes: draft.notes,
+                                startDate,
+                                days: draft.days
+                            });
+                            return validateGeneratedPlanRules(validated, profile, LIBRARY_EXERCISES).length ? null : validated;
+                        } catch {
+                            return null;
+                        }
+                    };
+                    values = generationSource === "ai" ? validateDraft(generated) : null;
+                    if (!values && generationSource === "ai") {
+                        generationSource = "rules";
+                    }
+
+                    if (generationSource === "rules") {
+                        try {
+                            generated = generateRuleBasedExercisePlan(profile, startDate, LIBRARY_EXERCISES);
+                            values = validateDraft(generated);
+                        } catch {
+                            values = null;
+                        }
+                        if (!values) {
+                            fail(422, "NO_SAFE_RULE_PLAN", "FormFit could not create a safe plan from the exercises available for this profile. Update your equipment, experience, or workout frequency and try again.");
+                        }
+                    }
+
+                    sendJson(res, 200, {
+                        preview: {
+                            name: values.name,
+                            fitnessGoal: values.fitnessGoal,
+                            experienceLevel: values.experienceLevel,
+                            status: "draft",
+                            notes: values.notes,
+                            startDate: values.startDate,
+                            days: values.days
+                        },
+                        generation: {
+                            source: generationSource,
+                            provider: generationSource === "ai" ? (provider.provider || "openai") : null,
+                            model: generationSource === "ai" ? (provider.model || null) : null,
+                            ...(generationSource === "rules" ? { notice: "AI generation was unavailable or its draft did not pass validation. This preview was generated with FormFit rules." } : {})
+                        }
+                    });
+                } finally {
+                    generatingExercisePlans.delete(user.id);
+                }
+                return;
+            }
+
+            if (route === "/api/plans" && method === "GET") {
+                const user = await requireUser(req, db);
+                const statusValues = url.searchParams.getAll("status");
+                if (url.searchParams.size > (statusValues.length ? 1 : 0) || statusValues.length > 1) {
+                    fail(400, "VALIDATION_ERROR", "Only one status filter is supported.");
+                }
+                const status = statusValues[0];
+                if (status !== undefined && !PLAN_STATUSES.has(status)) {
+                    fail(400, "VALIDATION_ERROR", "Plan status must be draft, active, or archived.");
+                }
+                const rows = status === undefined
+                    ? await db.prepare(`SELECT * FROM exercise_plans WHERE user_id = ?
+                        ORDER BY start_date DESC, created_at DESC`).all(user.id)
+                    : await db.prepare(`SELECT * FROM exercise_plans WHERE user_id = ? AND status = ?
+                        ORDER BY start_date DESC, created_at DESC`).all(user.id, status);
+                sendJson(res, 200, { plans: rows.map(mapPlanRow) });
+                return;
+            }
+
+            if (route === "/api/plans" && method === "POST") {
+                const user = await requireUser(req, db);
+                const body = await readJson(req);
+                const values = validatePlanValues(body);
+                const id = crypto.randomUUID();
+                const now = new Date().toISOString();
+                try {
+                    const plan = await db.transaction(async (tx) => {
+                        await tx.prepare(`INSERT INTO exercise_plans
+                            (id, user_id, name, fitness_goal, experience_level, creation_method, start_date, end_date,
+                             status, notes, created_at, updated_at)
+                            VALUES (?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?, ?, ?)`).run(
+                            id, user.id, values.name, values.fitnessGoal, values.experienceLevel,
+                            values.startDate, values.endDate, values.status, values.notes, now, now
+                        );
+                        await insertPlanDays(tx, user.id, id, values.days);
+                        return readPlan(tx, user.id, id);
+                    });
+                    sendJson(res, 201, { plan });
+                } catch (error) {
+                    if (isUniqueViolation(error)) fail(409, "ACTIVE_PLAN_EXISTS", "This account already has an active plan.");
+                    throw error;
+                }
+                return;
+            }
+
+            const completionMatch = route.match(/^\/api\/plans\/([^/]+)\/exercises\/([^/]+)\/completion$/);
+            if (completionMatch) {
+                const user = await requireUser(req, db);
+                let planId;
+                let plannedExerciseId;
+                try {
+                    planId = decodeURIComponent(completionMatch[1]);
+                    plannedExerciseId = decodeURIComponent(completionMatch[2]);
+                } catch {
+                    fail(400, "INVALID_ID", "Plan or planned exercise ID is invalid.");
+                }
+                planId = requireString(planId, "Plan ID", 1, 80);
+                plannedExerciseId = requireString(plannedExerciseId, "Planned exercise ID", 1, 80);
+
+                if (method === "POST") {
+                    const values = validateCompletionBody(await readJson(req));
+                    try {
+                        const completion = await db.transaction(async (tx) => {
+                            const planned = await ownedPlannedExercise(tx, user.id, planId, plannedExerciseId);
+                            if (!planned) fail(404, "NOT_FOUND", "Planned exercise not found.");
+
+                            if (values.workoutId) {
+                                const workout = await tx.prepare(`SELECT id FROM workouts
+                                    WHERE id = ? AND user_id = ? AND exercise = ?`)
+                                    .get(values.workoutId, user.id, planned.exercise_id);
+                                if (!workout) {
+                                    fail(400, "VALIDATION_ERROR", "Linked workout must belong to your account and match this planned exercise.");
+                                }
+                            }
+
+                            const completionId = crypto.randomUUID();
+                            const completedAt = new Date().toISOString();
+                            await tx.prepare(`INSERT INTO exercise_completions
+                                (id, user_id, plan_id, planned_exercise_id, exercise_id, workout_id, source, completed_at)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
+                                completionId, user.id, planId, plannedExerciseId, planned.exercise_id,
+                                values.workoutId, values.source, completedAt
+                            );
+                            const row = await tx.prepare(`SELECT id, user_id, plan_id, planned_exercise_id,
+                                    exercise_id, workout_id, source, completed_at
+                                FROM exercise_completions
+                                WHERE id = ? AND user_id = ? AND plan_id = ? AND planned_exercise_id = ?`)
+                                .get(completionId, user.id, planId, plannedExerciseId);
+                            return mapCompletion(row);
+                        });
+                        sendJson(res, 201, { completion });
+                    } catch (error) {
+                        if (isUniqueViolation(error)) {
+                            fail(409, "COMPLETION_EXISTS", "This planned exercise is already marked complete.");
+                        }
+                        throw error;
+                    }
+                    return;
+                }
+
+                if (method === "DELETE") {
+                    await db.transaction(async (tx) => {
+                        const planned = await ownedPlannedExercise(tx, user.id, planId, plannedExerciseId);
+                        if (!planned) fail(404, "NOT_FOUND", "Planned exercise not found.");
+                        const completion = await tx.prepare(`SELECT id FROM exercise_completions
+                            WHERE user_id = ? AND plan_id = ? AND planned_exercise_id = ?`)
+                            .get(user.id, planId, plannedExerciseId);
+                        if (!completion) fail(404, "COMPLETION_NOT_FOUND", "This planned exercise has no completion to undo.");
+                        const result = await tx.prepare(`DELETE FROM exercise_completions
+                            WHERE id = ? AND user_id = ? AND plan_id = ? AND planned_exercise_id = ?`)
+                            .run(completion.id, user.id, planId, plannedExerciseId);
+                        if (!result.changes) {
+                            fail(404, "COMPLETION_NOT_FOUND", "This planned exercise has no completion to undo.");
+                        }
+                    });
+                    sendJson(res, 200, { deleted: true });
+                    return;
+                }
+
+                res.setHeader("Allow", "POST, DELETE");
+                fail(405, "METHOD_NOT_ALLOWED", "Use POST or DELETE for an exercise completion.");
+            }
+
+            const planMatch = route.match(/^\/api\/plans\/([^/]+)$/);
+            if (planMatch) {
+                const user = await requireUser(req, db);
+                let planId;
+                try {
+                    planId = decodeURIComponent(planMatch[1]);
+                } catch {
+                    fail(400, "INVALID_ID", "Plan ID is invalid.");
+                }
+                planId = requireString(planId, "Plan ID", 1, 80);
+                if (method === "GET") {
+                    const plan = await readPlan(db, user.id, planId, { includeCompletions: true });
+                    if (!plan) fail(404, "NOT_FOUND", "Plan not found.");
+                    sendJson(res, 200, { plan });
+                    return;
+                }
+                if (method === "PATCH") {
+                    const body = await readJson(req);
+                    try {
+                        const plan = await db.transaction(async (tx) => {
+                            const existing = await readPlan(tx, user.id, planId);
+                            if (!existing) fail(404, "NOT_FOUND", "Plan not found.");
+                            const values = validatePlanValues(body, existing, daysForPlanValidation(existing));
+                            let replaceDays = false;
+                            if (Object.hasOwn(body, "days")) {
+                                const currentDays = daysForPlanValidation(existing);
+                                replaceDays = JSON.stringify(values.days) !== JSON.stringify(currentDays);
+                                if (replaceDays) {
+                                    const completion = await tx.prepare(`SELECT 1 FROM exercise_completions
+                                        WHERE user_id = ? AND plan_id = ? LIMIT 1`).get(user.id, planId);
+                                    if (completion) {
+                                        fail(409, "PLAN_HAS_COMPLETIONS", "Undo this week's exercise completions before changing its planned exercises.");
+                                    }
+                                }
+                            }
+                            const now = new Date().toISOString();
+                            await tx.prepare(`UPDATE exercise_plans SET name = ?, fitness_goal = ?, experience_level = ?,
+                                start_date = ?, end_date = ?, status = ?, notes = ?, updated_at = ?
+                                WHERE id = ? AND user_id = ?`).run(
+                                values.name, values.fitnessGoal, values.experienceLevel, values.startDate,
+                                values.endDate, values.status, values.notes, now, planId, user.id
+                            );
+                            if (replaceDays) {
+                                await tx.prepare("DELETE FROM planned_workout_days WHERE plan_id = ? AND user_id = ?")
+                                    .run(planId, user.id);
+                                await insertPlanDays(tx, user.id, planId, values.days);
+                            }
+                            return readPlan(tx, user.id, planId);
+                        });
+                        sendJson(res, 200, { plan });
+                    } catch (error) {
+                        if (isUniqueViolation(error)) fail(409, "ACTIVE_PLAN_EXISTS", "This account already has an active plan.");
+                        throw error;
+                    }
+                    return;
+                }
+                res.setHeader("Allow", "GET, PATCH");
+                fail(405, "METHOD_NOT_ALLOWED", "Use GET or PATCH for a plan.");
+            }
+
             if (route === "/api/workouts" && method === "GET") {
                 const owner = await ownerForWorkouts(req, res, db);
                 sendJson(res, 200, { workouts: await getWorkoutList(db, owner) });
@@ -1144,6 +2056,41 @@ function createApp(options = {}) {
             if (route === "/api/workouts" && method === "POST") {
                 const owner = await ownerForWorkouts(req, res, db);
                 const data = validateWorkout(await readJson(req));
+                const idempotencyKey = req.headers["idempotency-key"];
+                if (idempotencyKey !== undefined) {
+                    if (!owner.userId) fail(400, "IDEMPOTENCY_REQUIRES_ACCOUNT", "Workout idempotency keys require a signed-in account.");
+                    if (typeof idempotencyKey !== "string" || idempotencyKey.length < 8 || idempotencyKey.length > 200 || !/^[A-Za-z0-9._:-]+$/.test(idempotencyKey)) {
+                        fail(400, "INVALID_IDEMPOTENCY_KEY", "Idempotency-Key must be 8–200 letters, numbers, dots, underscores, colons, or hyphens.");
+                    }
+                    const payloadHash = crypto.createHash("sha256").update(JSON.stringify(data)).digest("hex");
+                    const existingForKey = async (queryDb) => queryDb.prepare(
+                        "SELECT payload_hash, workout_id FROM workout_idempotency_keys WHERE user_id = ? AND idempotency_key = ?"
+                    ).get(owner.userId, idempotencyKey);
+                    const replay = async (entry) => {
+                        if (entry.payload_hash !== payloadHash) fail(409, "IDEMPOTENCY_KEY_REUSED", "This idempotency key was already used with a different workout payload.");
+                        const workout = await ownedWorkout(db, owner, entry.workout_id);
+                        if (!workout) fail(500, "IDEMPOTENCY_RESULT_MISSING", "The saved workout for this idempotency key is unavailable.");
+                        sendJson(res, 200, { workout });
+                    };
+                    try {
+                        const result = await db.transaction(async (tx) => {
+                            const existing = await existingForKey(tx);
+                            if (existing) return { replay: existing };
+                            const workout = await insertWorkout(tx, owner, data);
+                            await tx.prepare("INSERT INTO workout_idempotency_keys (user_id, idempotency_key, payload_hash, workout_id, created_at) VALUES (?, ?, ?, ?, ?)")
+                                .run(owner.userId, idempotencyKey, payloadHash, workout.id, new Date().toISOString());
+                            return { workout };
+                        });
+                        if (result.replay) await replay(result.replay);
+                        else sendJson(res, 201, { workout: result.workout });
+                    } catch (error) {
+                        if (!isUniqueViolation(error)) throw error;
+                        const existing = await existingForKey(db);
+                        if (!existing) throw error;
+                        await replay(existing);
+                    }
+                    return;
+                }
                 const workout = await db.transaction((tx) => insertWorkout(tx, owner, data));
                 sendJson(res, 201, { workout });
                 return;
@@ -1200,7 +2147,7 @@ function createApp(options = {}) {
             const code = error instanceof HttpError ? error.code : "INTERNAL_ERROR";
             const message = error instanceof HttpError ? error.message : "Something went wrong.";
             if (status >= 500) console.error(error);
-            sendJson(res, status, { error: { code, message } });
+            sendJson(res, status, { error: { code, message, ...error.details } }, error.headers);
         }
     }
 

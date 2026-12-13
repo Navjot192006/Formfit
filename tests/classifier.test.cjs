@@ -116,6 +116,22 @@ test("recognizer refuses unclear, short, missing-pose and interrupted input", ()
     assert.equal(classifier.classifyExerciseSequence(interrupted).status, "poor-quality-video");
 });
 
+test("recognizer handles slow, paused squat movement without requiring large per-frame jumps", () => {
+    const slowDescent = Array.from({ length: 38 }, (_, index) => 170 - index * 2);
+    const bottomPause = Array.from({ length: 8 }, () => 96);
+    const slowAscent = Array.from({ length: 38 }, (_, index) => 96 + index * 2);
+    const frames = sequence([...slowDescent, ...bottomPause, ...slowAscent].map((knee) => ({
+        knee,
+        hip: knee - 5,
+        hipY: knee < 130 ? 0.12 : 0
+    })), { step: 0.12 });
+    const result = classifier.classifyExerciseSequence(frames);
+    assert.equal(result.status, "candidate-needs-confirmation", JSON.stringify(result));
+    assert.equal(result.predictedExercise, "squat");
+    assert.equal(result.calibrated, false);
+    assert.equal(result.confidence, null);
+});
+
 test("recognizer flags separate exercise phases instead of forcing one class", () => {
     const squat = cycles(0, 0.2, (time, phase, index) => {
         const knee = phase === "down" || phase === "bottom" ? 100 + (index % 3) : 170;
@@ -154,4 +170,63 @@ test("held-out metric calculation returns measured confusion, precision and reca
     assert.equal(result.perClass.squat.precision, 1);
     assert.equal(result.perClass.squat.recall, 0.5);
     assert.equal(result.confusionMatrix.squat.deadlift, 1);
+});
+
+test("validation metrics report per-class F1, uncertain predictions and analysis errors safely", () => {
+    const result = metrics.calculateExerciseAnalysisMetrics([
+        { sampleId: "a", actual: "squat", predicted: "squat", status: "candidate-needs-confirmation", expectedRepetitions: 4, predictedRepetitions: 3 },
+        { sampleId: "b", actual: "squat", predicted: "deadlift", status: "candidate-needs-confirmation", expectedRepetitions: 5, predictedRepetitions: 7 },
+        { sampleId: "c", actual: "plank", predicted: null, status: "insufficient-input", expectedHoldSeconds: 30, predictedHoldSeconds: null }
+    ]);
+    assert.equal(result.count, 3);
+    assert.equal(result.accuracy, 1 / 3);
+    assert.equal(result.perExercise.squat.precision, 1);
+    assert.equal(result.perExercise.squat.recall, 0.5);
+    assert.equal(result.perExercise.squat.f1, 2 / 3);
+    assert.equal(result.confusionMatrix.plank.uncertain, 1);
+    assert.deepEqual(result.repetitionCountError, { count: 2, meanAbsoluteError: 1.5 });
+    assert.deepEqual(result.plankHoldDurationErrorSeconds, { count: 0, meanAbsoluteError: null });
+    assert.equal(result.incorrectOrUncertain.length, 3);
+    assert.equal(result.incorrectOrUncertain[0].uncertain, true);
+    assert.equal(result.incorrectOrUncertain[2].uncertain, true);
+});
+
+test("validation metrics handle missing and invalid predictions as uncertain and empty data as unscored", () => {
+    const empty = metrics.calculateExerciseAnalysisMetrics([]);
+    assert.equal(empty.accuracy, null);
+    assert.equal(empty.count, 0);
+    assert.equal(empty.perExercise.squat.precision, null);
+    assert.equal(empty.repetitionCountError.meanAbsoluteError, null);
+
+    const result = metrics.calculateExerciseAnalysisMetrics([
+        { sampleId: "missing", actual: "plank", status: "unknown-exercise", expectedHoldSeconds: 10 },
+        { sampleId: "bad", actual: "push-up", predicted: "not-an-exercise", status: "invalid", expectedRepetitions: 2 }
+    ]);
+    assert.equal(result.accuracy, 0);
+    assert.equal(result.confusionMatrix.plank.uncertain, 1);
+    assert.equal(result.confusionMatrix["push-up"].uncertain, 1);
+});
+
+test("validation manifest rejects invalid metadata and accepts an empty template", () => {
+    assert.deepEqual(metrics.validateRecognitionDataset({ schemaVersion: 1, datasetName: "", samples: [] }).samples, []);
+    const validSample = {
+        sampleId: "clip-1", label: "squat", groupId: "participant-a", source: "upload",
+        cameraAngle: "side", conditions: { lighting: "normal", note: "Full body visible" },
+        expected: { repetitions: 3 },
+        frames: [{ time: 0, landmarks: Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, z: 0, visibility: 0.9 })) }]
+    };
+    assert.equal(metrics.validateRecognitionDataset({ schemaVersion: 1, samples: [validSample] }).samples.length, 1);
+    for (const sample of [
+        { ...validSample, label: "not-supported" },
+        { ...validSample, groupId: " " },
+        { ...validSample, cameraAngle: "ceiling" },
+        { ...validSample, expected: { repetitions: -1 } },
+        { ...validSample, expected: { repetitions: 1.5 } },
+        { ...validSample, frames: [] },
+        { ...validSample, videoFile: "../private.mp4" },
+        { ...validSample, label: "plank", expected: { repetitions: 2 } }
+    ]) {
+        assert.throws(() => metrics.validateRecognitionDataset({ schemaVersion: 1, samples: [sample] }));
+    }
+    assert.throws(() => metrics.validateRecognitionDataset({ schemaVersion: 2, samples: [] }));
 });

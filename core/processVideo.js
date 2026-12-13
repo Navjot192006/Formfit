@@ -40,7 +40,8 @@ import {
 
 
 import {
-    smoothLandmarks
+    smoothLandmarks,
+    resetSmoothing
 } from "../landmarks/smoothLandmarks.js";
 
 
@@ -69,6 +70,9 @@ function reportLivePose(video, found, frame = null) {
 }
 
 function recordMissingPoseFrame(video, time = null) {
+    // A recovered pose must start from its own current coordinates instead of
+    // being blended with the last frame from before an occlusion.
+    resetSmoothing();
     const startedAt = getLiveWorkoutStartedAt();
     const frameTime = Number.isFinite(time) ? time
         : video?.srcObject && Number.isFinite(startedAt)
