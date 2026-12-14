@@ -32,8 +32,7 @@ test("planner profile screen excludes age, body measurements, and medical fields
     for (const unsupported of ["name=\"age\"", "name=\"height\"", "name=\"weight\"", "name=\"medicalLimitations\""]) {
         assert.equal(html.includes(unsupported), false, `${unsupported} should not be present`);
     }
-    assert.match(html, /id="plannerGate"/);
-    assert.match(html, /login\.html\?next=planner\.html/);
+    assert.doesNotMatch(html, /plannerGate|plannerLoginLink|SIGN IN REQUIRED|Sign in to continue/);
     const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]);
     assert.equal(new Set(ids).size, ids.length, "page element IDs should be unique");
 });
@@ -143,10 +142,11 @@ test("planner access gate and plan list loading, empty, ready, and error states 
     assert.equal(planListState({ error: new Error("offline") }), "error");
 });
 
-test("planner verifies the live server session before showing sign-in-required UI", () => {
+test("planner verifies the live session and redirects unauthenticated users without a sign-in card", () => {
     const source = fs.readFileSync(path.join(__dirname, "..", "planner.js"), "utf8");
     assert.match(source, /user = await refreshCurrentUser\(\)/);
     assert.match(source, /if \(!canAccessPlanner\(user\)\) \{\s*showLoginRequired\(\)/);
+    assert.match(source, /location\.replace\("login\.html\?next=planner\.html"\)/);
     assert.match(source, /const user = await refreshCurrentUser\(\)/);
     assert.match(source, /Your account is signed in, but the planner rejected this request/);
     assert.match(source, /We couldn't verify your sign-in\. Check your connection and reload the planner/);

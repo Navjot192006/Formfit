@@ -418,8 +418,7 @@ function readPlanForm(form) {
 }
 
 function showLoginRequired() {
-    byId("plannerGate").hidden = false;
-    byId("plannerApp").hidden = true;
+    location.replace("login.html?next=planner.html");
 }
 
 async function initialize() {
@@ -429,7 +428,6 @@ async function initialize() {
         // The cached navbar profile can briefly outlive a session change in another tab.
         user = await refreshCurrentUser();
     } catch {
-        byId("plannerGate").hidden = true;
         byId("plannerApp").hidden = false;
         setStatus("We couldn't verify your sign-in. Check your connection and reload the planner.", "error");
         return;
@@ -438,7 +436,6 @@ async function initialize() {
         showLoginRequired();
         return;
     }
-    byId("plannerGate").hidden = true;
     byId("plannerApp").hidden = false;
     setStatus("Loading your fitness profile…");
     try {

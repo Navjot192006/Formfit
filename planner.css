@@ -25,13 +25,6 @@
 .planner-hero-mark span { font: 500 60px/.9 Georgia, serif; }
 .planner-hero-mark small { font-size: 10px; font-weight: 800; letter-spacing: .12em; line-height: 1.4; text-transform: uppercase; }
 
-.planner-gate { display: flex; align-items: center; gap: 24px; margin-top: 28px; padding: 28px; border: 1px solid var(--border); border-radius: 28px; background: #fff; box-shadow: 0 16px 45px rgba(12,44,71,.07); }
-.planner-gate > div:nth-child(2) { flex: 1; }
-.planner-gate .eyebrow { margin: 0 0 8px; color: var(--green); font-size: 11px; font-weight: 800; letter-spacing: .16em; }
-.planner-gate h2 { margin: 0; font-size: clamp(24px, 3vw, 34px); }
-.planner-gate p:last-child { margin: 8px 0 0; }
-.planner-gate-icon { width: 54px; height: 54px; display: grid; place-items: center; border-radius: 18px; background: var(--mint); color: var(--green); font-size: 26px; }
-
 .planner-app { margin-top: 28px; }
 .planner-tabs { display: inline-flex; gap: 6px; margin: 0 0 22px; padding: 6px; border: 1px solid rgba(12,44,71,.1); border-radius: 999px; background: #e4e8e8; }
 .planner-tab { min-height: 44px; padding: 0 20px; border: 0; border-radius: 999px; background: transparent; color: var(--text-dark); font: 700 14px Manrope, sans-serif; cursor: pointer; }
@@ -203,10 +196,6 @@
     .planner-hero-mark span { font-size: 38px; }
     .planner-hero-mark small { font-size: 7px; }
     .planner-hero > div > p:last-child { font-size: 14px; }
-    .planner-gate { align-items: flex-start; flex-wrap: wrap; gap: 14px; padding: 20px; border-radius: 20px; }
-    .planner-gate-icon { width: 42px; height: 42px; }
-    .planner-gate > div:nth-child(2) { flex-basis: calc(100% - 60px); }
-    .planner-gate .planner-button { width: 100%; }
     .planner-tabs { width: 100%; }
     .planner-tab { flex: 1; padding: 0 10px; font-size: 12px; }
     .planner-section-heading { align-items: flex-start; flex-direction: column; }
