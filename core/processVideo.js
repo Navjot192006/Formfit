@@ -54,6 +54,8 @@ import {
     drawPose
 } from "./drawPose.js";
 
+import { createMonotonicTimestampMapper } from "./monotonicTimestamp.js";
+
 
 function reportLivePose(video, found, frame = null) {
     if (!video?.srcObject) return;
@@ -95,6 +97,11 @@ function recordMissingPoseFrame(video, time = null) {
 
 let videoProcessingLoopActive = false;
 let videoProcessingFrameId = null;
+const mapPoseTimestampMs = createMonotonicTimestampMapper();
+
+export function resetPoseProcessingTimestamp() {
+    mapPoseTimestampMs.reset();
+}
 
 
 function scheduleVideoProcessingFrame() {
@@ -236,17 +243,11 @@ function processVideoFrame() {
         // MEDIAPIPE TIMESTAMP
         // ====================================================
 
-        let timestampMs;
-
-        if (isLiveCamera) {
-            timestampMs = Math.max(
-                Math.round(performance.now()),
-                getLastLiveTimestamp() + 1
-            );
-            setLastLiveTimestamp(timestampMs);
-        } else {
-            timestampMs = Math.round(currentTime * 1000);
-        }
+        const sourceTimestampMs = isLiveCamera
+            ? Math.max(Math.round(performance.now()), getLastLiveTimestamp() + 1)
+            : Math.round(currentTime * 1000);
+        const timestampMs = mapPoseTimestampMs(sourceTimestampMs);
+        if (isLiveCamera) setLastLiveTimestamp(timestampMs);
 
 
         // ====================================================

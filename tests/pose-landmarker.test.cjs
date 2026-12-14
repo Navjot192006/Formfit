@@ -7,10 +7,31 @@ let createPoseLandmarkerLoader;
 let drawPose;
 let setCanvas;
 let setCtx;
+let createMonotonicTimestampMapper;
 test.before(async () => {
     ({ createPoseLandmarkerLoader } = await import("../core/poseLandmarkerLoader.js"));
+    ({ createMonotonicTimestampMapper } = await import("../core/monotonicTimestamp.js"));
     ({ drawPose } = await import("../core/drawPose.js"));
     ({ setCanvas, setCtx } = await import("../state.js"));
+});
+
+test("MediaPipe timestamps stay increasing when a replacement video starts at zero", () => {
+    const mapTimestamp = createMonotonicTimestampMapper();
+    assert.deepEqual([0, 40, 80, 0, 40, 80].map(mapTimestamp), [0, 40, 80, 81, 121, 161]);
+    mapTimestamp.reset();
+    assert.deepEqual([0, 40].map(mapTimestamp), [0, 40]);
+    assert.throws(() => mapTimestamp(-1), /non-negative/);
+});
+
+test("video replacement disposes the prior landmarker before initializing its replacement", () => {
+    const source = require("node:fs").readFileSync(require("node:path").join(__dirname, "../script.js"), "utf8");
+    const start = source.indexOf("async function prepareLandmarkerForNewVideo");
+    const end = source.indexOf("// ---------- upload interactions ----------", start);
+    assert.ok(start >= 0 && end > start);
+    const lifecycle = source.slice(start, end);
+    assert.match(lifecycle, /if \(landmarkerHasBeenUsed\)\s*\{[\s\S]*?disposePoseLandmarker\(\);[\s\S]*?resetPoseProcessingTimestamp\(\);[\s\S]*?\}/);
+    assert.match(lifecycle, /await initializePoseLandmarker\(\)/);
+    assert.match(lifecycle, /return isCurrent\(\)/);
 });
 
 test("loader shares one initialization promise and disposes the landmarker once", async () => {

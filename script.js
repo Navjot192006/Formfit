@@ -30,7 +30,8 @@ import {
 
 import {
     startVideoProcessingLoop,
-    stopVideoProcessingLoop
+    stopVideoProcessingLoop,
+    resetPoseProcessingTimestamp
 } from "./core/processVideo.js";
 
 import {
@@ -842,6 +843,7 @@ setCtx(ctx);
 // ============================================================
 
 let currentVideoURL = null;
+let videoLoadGeneration = 0;
 
 
 // ============================================================
@@ -980,12 +982,16 @@ videoInput.addEventListener(
         // STOP PREVIOUS PROCESSING
         // ====================================================
 
+        const generation = ++videoLoadGeneration;
+        stopVideoProcessingLoop();
         setIsProcessingVideo(
             false
         );
 
 
         video.pause();
+        video.onloadedmetadata = null;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
 
 
         // ====================================================
@@ -1035,11 +1041,7 @@ videoInput.addEventListener(
         );
 
 
-        video.src =
-            currentVideoURL;
-
-
-        video.load();
+        video.src = currentVideoURL;
 
 
         // ====================================================
@@ -1048,6 +1050,9 @@ videoInput.addEventListener(
 
         video.onloadedmetadata =
             async () => {
+
+                const isCurrentVideo = () => generation === videoLoadGeneration && video.src === currentVideoURL;
+                if (!isCurrentVideo()) return;
 
                 if (!Number.isFinite(video.duration) || video.duration <= 0 || video.videoWidth < 64 || video.videoHeight < 64) {
                     clearVideo();
@@ -1135,7 +1140,7 @@ videoInput.addEventListener(
                 // FRESH LANDMARKER FOR THIS VIDEO
                 // ------------------------------------------------
 
-                if (!(await prepareLandmarkerForNewVideo())) {
+                if (!(await prepareLandmarkerForNewVideo(isCurrentVideo)) || !isCurrentVideo()) {
                     return;
                 }
 
@@ -1172,6 +1177,8 @@ videoInput.addEventListener(
                 }
 
             };
+
+        video.load();
 
     }
 );
@@ -4099,26 +4106,28 @@ function renderResults() {
 // Every later video gets a new one, so stale timestamps / state from
 // the previous video can't break pose detection.
 
-async function prepareLandmarkerForNewVideo() {
-
-    if (!landmarkerHasBeenUsed) {
-        landmarkerHasBeenUsed = true;
-        return true;
-    }
-
+async function prepareLandmarkerForNewVideo(isCurrent = () => true) {
     try {
-
         updateAnalysisStatus("loading");
+
+        if (landmarkerHasBeenUsed) {
+            // A VIDEO-mode landmarker retains temporal state. Replaced videos
+            // restart at timestamp zero, so give each upload a fresh instance.
+            disposePoseLandmarker();
+            resetPoseProcessingTimestamp();
+        }
+        landmarkerHasBeenUsed = true;
 
         await initializePoseLandmarker();
 
-        return true;
+        return isCurrent();
 
     } catch (error) {
 
-        console.error("Could not re-initialize the pose landmarker:", error);
-
-        updateAnalysisStatus("error");
+        if (isCurrent()) {
+            console.error("Could not initialize the pose landmarker for this video:", error);
+            updateAnalysisStatus("error");
+        }
 
         return false;
     }
@@ -4188,8 +4197,12 @@ video.addEventListener("timeupdate", () => {
 
 // Keep the skeleton canvas aligned whenever the stage changes size.
 if (videoStageElement && "ResizeObserver" in window) {
-    new ResizeObserver(() => syncCanvasToVideo()).observe(videoStageElement);
+    const videoLayoutObserver = new ResizeObserver(() => syncCanvasToVideo());
+    videoLayoutObserver.observe(videoStageElement);
+    videoLayoutObserver.observe(video);
 }
+video.addEventListener("loadeddata", syncCanvasToVideo);
+video.addEventListener("playing", syncCanvasToVideo);
 
 
 // ---------- dropzone: click, keyboard, wrong file type ----------
@@ -4222,6 +4235,7 @@ if (uploadArea) {
 
 function clearVideo() {
 
+    videoLoadGeneration += 1;
     cameraRequestId += 1;
     cameraStarting = false;
     stopVideoProcessingLoop();
