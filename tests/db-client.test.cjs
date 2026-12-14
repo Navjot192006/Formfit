@@ -253,6 +253,32 @@ test("frontend API client preserves production URL selection and existing sessio
     assert.equal([...storage.keys()].some((key) => /token|bearer|auth/i.test(key)), false);
 });
 
+test("Vercel same-origin API configuration keeps authenticated requests on the frontend site", async (t) => {
+    const calls = [];
+    const responses = [jsonResponse({ user: null })];
+    setTestGlobal(t, "location", {
+        port: "",
+        protocol: "https:",
+        hostname: "formfit-kappa.vercel.app",
+        host: "formfit-kappa.vercel.app",
+        href: "https://formfit-kappa.vercel.app/"
+    });
+    setTestGlobal(t, "FORMFIT_API_BASE_URL", "/api");
+    setTestGlobal(t, "localStorage", {
+        getItem: () => null,
+        setItem: () => {},
+        removeItem: () => {}
+    });
+    setTestGlobal(t, "fetch", async (url, options) => {
+        calls.push({ url: String(url), options });
+        return responses.shift();
+    });
+
+    await import(pathToFileURL(path.resolve(__dirname, "../db.js")).href + `?same-origin=${Date.now()}`);
+    assert.equal(calls[0].url, "https://formfit-kappa.vercel.app/api/auth/me");
+    assert.equal(calls[0].options.credentials, "include");
+});
+
 test("frontend can refresh the authenticated user from the server instead of trusting a stale cache", async (t) => {
     const storage = new Map();
     const calls = [];
