@@ -12,11 +12,44 @@ const {
     migratePlannerPostgres,
     migrateDiet,
     migrateDietPostgres,
+    migrateProfileAgeCompatibility,
+    migrateProfileAgeCompatibilityPostgres,
     DIET_SCHEMA,
     PLANNER_SCHEMA,
     POSTGRES_SCHEMA
 } = require("../server/database.cjs");
 const { parseArgs, safePostgresHost, runPlannerMigration, main: runPlannerCommand } = require("../server/migrate-planner.cjs");
+
+function prepareLegacyAgeProfileDatabase(db) {
+    migratePlanner(db);
+    const now = "2026-12-14T00:00:00.000Z";
+    db.prepare("INSERT INTO users (id, name, email, created_at) VALUES (?, ?, ?, ?)")
+        .run("legacy-profile-user", "Legacy Profile", "legacy-profile@example.test", now);
+    db.exec("DROP TABLE user_fitness_profiles");
+    db.exec(`CREATE TABLE user_fitness_profiles (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        age INTEGER NOT NULL CHECK (age BETWEEN 13 AND 120),
+        fitness_goal TEXT NOT NULL,
+        experience_level TEXT NOT NULL,
+        equipment TEXT NOT NULL DEFAULT '[]',
+        equipment_custom TEXT NOT NULL DEFAULT '',
+        workout_days INTEGER NOT NULL,
+        duration_minutes INTEGER NOT NULL,
+        preferred_exercise_ids TEXT NOT NULL DEFAULT '[]',
+        avoided_exercise_ids TEXT NOT NULL DEFAULT '[]',
+        setting TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )`);
+    db.prepare(`INSERT INTO user_fitness_profiles (
+        user_id, age, fitness_goal, experience_level, equipment, workout_days,
+        duration_minutes, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run("legacy-profile-user", 28, "strength", "beginner", '["bodyweight"]', 3, 45, now, now);
+    db.exec("CREATE INDEX legacy_profile_setting ON user_fitness_profiles(setting)");
+    db.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (4, ?), (5, ?), (6, ?)")
+        .run(now, now, now);
+}
 
 test("SQLite migration expands exercises and duration fields without losing existing rows", () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "formfit-migration-"));
@@ -353,4 +386,105 @@ test("planner command cleans up SQLite and PostgreSQL handles after migration fa
         migratePostgres: async () => { throw new Error("postgres failure"); }
     }), /postgres failure/);
     assert.equal(poolEnded, true);
+});
+
+test("profile compatibility migration 7 preserves legacy age data and permits age-free profile inserts in SQLite", () => {
+    const db = openDatabase(":memory:");
+    try {
+        prepareLegacyAgeProfileDatabase(db);
+        assert.equal(migrateProfileAgeCompatibility(db), true);
+
+        const ageColumn = db.prepare("PRAGMA table_info(user_fitness_profiles)").all().find(({ name }) => name === "age");
+        assert.equal(ageColumn.notnull, 0);
+        assert.equal(db.prepare("SELECT age FROM user_fitness_profiles WHERE user_id = ?").get("legacy-profile-user").age, 28);
+        assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?").get("legacy_profile_setting"));
+        assert.equal(db.prepare("SELECT 1 FROM schema_migrations WHERE version = 7").get() !== undefined, true);
+
+        const now = "2026-12-14T00:01:00.000Z";
+        db.prepare("INSERT INTO users (id, name, email, created_at) VALUES (?, ?, ?, ?)")
+            .run("new-profile-user", "New Profile", "new-profile@example.test", now);
+        db.prepare(`INSERT INTO user_fitness_profiles (
+            user_id, fitness_goal, experience_level, workout_days, duration_minutes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+            .run("new-profile-user", "general-fitness", "beginner", 3, 45, now, now);
+        assert.equal(db.prepare("SELECT age FROM user_fitness_profiles WHERE user_id = ?").get("new-profile-user").age, null);
+        assert.equal(migrateProfileAgeCompatibility(db), false);
+        assert.equal(db.prepare("SELECT COUNT(*) AS count FROM user_fitness_profiles").get().count, 2);
+    } finally {
+        db.close();
+    }
+});
+
+test("profile compatibility migration 7 rolls back SQLite schema changes when migration recording fails", () => {
+    const db = openDatabase(":memory:");
+    try {
+        prepareLegacyAgeProfileDatabase(db);
+        db.exec(`CREATE TRIGGER reject_profile_compatibility_version
+            BEFORE INSERT ON schema_migrations WHEN NEW.version = 7
+            BEGIN SELECT RAISE(ABORT, 'forced profile compatibility migration failure'); END`);
+
+        assert.throws(() => migrateProfileAgeCompatibility(db), /forced profile compatibility migration failure/);
+        const ageColumn = db.prepare("PRAGMA table_info(user_fitness_profiles)").all().find(({ name }) => name === "age");
+        assert.equal(ageColumn.notnull, 1);
+        assert.equal(db.prepare("SELECT age FROM user_fitness_profiles WHERE user_id = ?").get("legacy-profile-user").age, 28);
+        assert.equal(db.prepare("SELECT 1 FROM schema_migrations WHERE version = 7").get(), undefined);
+        assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?").get("legacy_profile_setting") !== undefined, true);
+    } finally {
+        db.close();
+    }
+});
+
+test("PostgreSQL profile compatibility migration 7 only relaxes a legacy age constraint transactionally", async () => {
+    const calls = [];
+    let released = false;
+    const pool = { async connect() { return {
+        async query(sql) {
+            const normalized = sql.replace(/\s+/g, " ").trim();
+            calls.push(normalized);
+            if (normalized.includes("schema_migrations WHERE version = 6")) return { rowCount: 1 };
+            if (normalized.includes("schema_migrations WHERE version = 7")) return { rowCount: 0 };
+            if (normalized.includes("information_schema.tables")) return { rowCount: 1 };
+            if (normalized.includes("information_schema.columns")) return { rowCount: 1, rows: [{ is_nullable: "NO" }] };
+            return { rowCount: 1 };
+        },
+        release() { released = true; }
+    }; } };
+
+    assert.equal(await migrateProfileAgeCompatibilityPostgres(pool), true);
+    assert.ok(calls.includes("ALTER TABLE user_fitness_profiles ALTER COLUMN age DROP NOT NULL"));
+    assert.ok(calls.includes("INSERT INTO schema_migrations(version, applied_at) VALUES (7, NOW())"));
+    assert.ok(calls.includes("COMMIT"));
+    assert.equal(released, true);
+
+    const failureCalls = [];
+    const failingPool = { async connect() { return {
+        async query(sql) {
+            const normalized = sql.replace(/\s+/g, " ").trim();
+            failureCalls.push(normalized);
+            if (normalized.includes("schema_migrations WHERE version = 6")) return { rowCount: 1 };
+            if (normalized.includes("schema_migrations WHERE version = 7")) return { rowCount: 0 };
+            if (normalized.includes("information_schema.tables")) return { rowCount: 1 };
+            if (normalized.includes("information_schema.columns")) return { rowCount: 1, rows: [{ is_nullable: "NO" }] };
+            if (normalized.startsWith("ALTER TABLE")) throw new Error("forced profile compatibility DDL failure");
+            return { rowCount: 1 };
+        },
+        release() {}
+    }; } };
+    await assert.rejects(migrateProfileAgeCompatibilityPostgres(failingPool), /forced profile compatibility DDL failure/);
+    assert.ok(failureCalls.includes("ROLLBACK"));
+    assert.equal(failureCalls.some((sql) => sql.includes("VALUES (7, NOW())")), false);
+});
+
+test("profile compatibility migration 7 is an explicit CLI choice", async () => {
+    assert.deepEqual(parseArgs(["--target=sqlite", "--migration=profile-age-compatibility"]), {
+        target: "sqlite",
+        migration: "profile-age-compatibility"
+    });
+    let selected = "";
+    await runPlannerMigration({ target: "sqlite", migration: "profile-age-compatibility", sqlitePath: "isolated-profile.sqlite" }, {
+        openSqlite: () => ({ exec() {}, close() {} }),
+        migrateProfileAgeCompatibility: () => { selected = "profile-age-compatibility"; return true; }
+    });
+    assert.equal(selected, "profile-age-compatibility");
+    await assert.rejects(runPlannerMigration({ target: "postgres", migration: "profile-age-compatibility" }, {}), /confirm-postgres/);
 });

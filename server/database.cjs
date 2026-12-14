@@ -276,6 +276,183 @@ async function migrateWorkoutIdempotencyPostgres(pool) {
     finally { connection.release(); }
 }
 
+function quoteSqlIdentifier(identifier) {
+    return `"${String(identifier).replaceAll('"', '""')}"`;
+}
+
+function findSqlTableClosingParen(sql, openIndex) {
+    let depth = 0;
+    let quote = null;
+    for (let index = openIndex; index < sql.length; index += 1) {
+        const char = sql[index];
+        if (quote) {
+            if (char === quote) {
+                if (sql[index + 1] === quote && quote !== "]") index += 1;
+                else quote = null;
+            }
+            continue;
+        }
+        if (char === "'" || char === '"' || char === "`") { quote = char; continue; }
+        if (char === "[") { quote = "]"; continue; }
+        if (char === "(") depth += 1;
+        else if (char === ")") {
+            depth -= 1;
+            if (depth === 0) return index;
+        }
+    }
+    return -1;
+}
+
+function splitSqlTableDefinitions(body) {
+    const definitions = [];
+    let start = 0;
+    let depth = 0;
+    let quote = null;
+    for (let index = 0; index < body.length; index += 1) {
+        const char = body[index];
+        if (quote) {
+            if (char === quote) {
+                if (body[index + 1] === quote && quote !== "]") index += 1;
+                else quote = null;
+            }
+            continue;
+        }
+        if (char === "'" || char === '"' || char === "`") { quote = char; continue; }
+        if (char === "[") { quote = "]"; continue; }
+        if (char === "(") depth += 1;
+        else if (char === ")") depth -= 1;
+        else if (char === "," && depth === 0) {
+            definitions.push(body.slice(start, index));
+            start = index + 1;
+        }
+    }
+    definitions.push(body.slice(start));
+    return definitions;
+}
+
+function sqlDefinitionName(definition) {
+    const match = /^\s*(?:"((?:[^"]|"")+)"|`([^`]+)`|\[([^\]]+)\]|([A-Za-z_][A-Za-z0-9_$]*))/.exec(definition);
+    return match ? (match.slice(1).find((value) => value !== undefined) || "").replaceAll('""', '"').toLowerCase() : "";
+}
+
+function removeSqlNotNullConstraint(definition) {
+    let quote = null;
+    for (let index = 0; index < definition.length; index += 1) {
+        const char = definition[index];
+        if (quote) {
+            if (char === quote) {
+                if (definition[index + 1] === quote && quote !== "]") index += 1;
+                else quote = null;
+            }
+            continue;
+        }
+        if (char === "'" || char === '"' || char === "`") { quote = char; continue; }
+        if (char === "[") { quote = "]"; continue; }
+        if ((index === 0 || !/[A-Za-z0-9_$]/.test(definition[index - 1])) &&
+            /^NOT\s+NULL\b/i.test(definition.slice(index))) {
+            const match = /^NOT\s+NULL\b/i.exec(definition.slice(index));
+            return definition.slice(0, index) + definition.slice(index + match[0].length);
+        }
+    }
+    return null;
+}
+
+function makeNullableAgeSqliteTable(createSql, temporaryName) {
+    const openIndex = createSql.indexOf("(");
+    const closeIndex = findSqlTableClosingParen(createSql, openIndex);
+    if (openIndex < 0 || closeIndex < 0) throw new Error("Could not safely inspect the fitness profile table definition.");
+
+    const definitions = splitSqlTableDefinitions(createSql.slice(openIndex + 1, closeIndex));
+    const ageIndex = definitions.findIndex((definition) => sqlDefinitionName(definition) === "age");
+    if (ageIndex < 0) throw new Error("The fitness profile age column was reported by SQLite but is missing from its table definition.");
+    const nullableAgeDefinition = removeSqlNotNullConstraint(definitions[ageIndex]);
+    if (nullableAgeDefinition === null) throw new Error("Could not safely remove the legacy age NOT NULL constraint.");
+    definitions[ageIndex] = nullableAgeDefinition;
+
+    const createHeader = createSql.slice(0, openIndex).trimEnd();
+    const tableHeader = /^(CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?)(?:(?:"main"|main)\.)?(?:"user_fitness_profiles"|`user_fitness_profiles`|\[user_fitness_profiles\]|user_fitness_profiles)$/i;
+    if (!tableHeader.test(createHeader)) throw new Error("Could not safely identify the fitness profile table definition.");
+    const replacementHeader = createHeader.replace(tableHeader, `$1${quoteSqlIdentifier(temporaryName)}`);
+    return replacementHeader + " (" + definitions.join(",") + createSql.slice(closeIndex);
+}
+
+function migrateProfileAgeCompatibility(database) {
+    if (database?.__formfitPostgres) return migrateProfileAgeCompatibilityPostgres(database.pool);
+    database.exec("BEGIN IMMEDIATE");
+    try {
+        if (!database.prepare("SELECT 1 FROM schema_migrations WHERE version = 6").get()) {
+            throw new Error("Migration version 6 must be applied before profile compatibility migration version 7.");
+        }
+        if (database.prepare("SELECT 1 FROM schema_migrations WHERE version = 7").get()) {
+            database.exec("COMMIT");
+            return false;
+        }
+
+        const tableExists = database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get("user_fitness_profiles");
+        if (!tableExists) throw new Error("Exercise Planner migration version 3 must be applied before profile compatibility migration version 7.");
+        const columns = database.prepare("PRAGMA table_info(user_fitness_profiles)").all();
+        const ageColumn = columns.find((column) => column.name === "age");
+        if (ageColumn?.notnull) {
+            const original = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get("user_fitness_profiles");
+            if (!original?.sql) throw new Error("Could not read the fitness profile table definition for migration version 7.");
+
+            const temporaryName = `formfit_profile_age_v7_${crypto.randomUUID().replaceAll("-", "")}`;
+            const temporarySql = makeNullableAgeSqliteTable(original.sql, temporaryName);
+            const quotedColumns = columns.map(({ name }) => quoteSqlIdentifier(name)).join(", ");
+            const dependentObjects = database.prepare(`SELECT sql FROM sqlite_master
+                WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY type, name`).all("user_fitness_profiles");
+            const previousRowCount = Number(database.prepare("SELECT COUNT(*) AS count FROM user_fitness_profiles").get().count);
+
+            database.exec(temporarySql);
+            database.exec(`INSERT INTO ${quoteSqlIdentifier(temporaryName)} (${quotedColumns})
+                SELECT ${quotedColumns} FROM user_fitness_profiles`);
+            database.exec("DROP TABLE user_fitness_profiles");
+            database.exec(`ALTER TABLE ${quoteSqlIdentifier(temporaryName)} RENAME TO user_fitness_profiles`);
+            for (const object of dependentObjects) database.exec(object.sql);
+
+            const newRowCount = Number(database.prepare("SELECT COUNT(*) AS count FROM user_fitness_profiles").get().count);
+            if (newRowCount !== previousRowCount) throw new Error("Profile compatibility migration did not preserve every profile row.");
+            if (database.prepare("PRAGMA foreign_key_check").all().length) {
+                throw new Error("Profile compatibility migration found a broken foreign-key reference.");
+            }
+        }
+
+        database.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (7, ?)").run(new Date().toISOString());
+        database.exec("COMMIT");
+        return true;
+    } catch (error) {
+        database.exec("ROLLBACK");
+        throw error;
+    }
+}
+
+async function migrateProfileAgeCompatibilityPostgres(pool) {
+    const connection = await pool.connect();
+    try {
+        await connection.query("BEGIN");
+        const dependency = await connection.query("SELECT 1 FROM schema_migrations WHERE version = 6");
+        if (!dependency.rowCount) throw new Error("Migration version 6 must be applied before profile compatibility migration version 7.");
+        const applied = await connection.query("SELECT 1 FROM schema_migrations WHERE version = 7");
+        if (applied.rowCount) { await connection.query("COMMIT"); return false; }
+
+        const table = await connection.query(`SELECT 1 FROM information_schema.tables
+            WHERE table_schema = current_schema() AND table_name = 'user_fitness_profiles'`);
+        if (!table.rowCount) throw new Error("Exercise Planner migration version 3 must be applied before profile compatibility migration version 7.");
+        const age = await connection.query(`SELECT is_nullable FROM information_schema.columns
+            WHERE table_schema = current_schema() AND table_name = 'user_fitness_profiles' AND column_name = 'age'`);
+        if (age.rows?.[0]?.is_nullable === "NO") {
+            await connection.query("ALTER TABLE user_fitness_profiles ALTER COLUMN age DROP NOT NULL");
+        }
+
+        await connection.query("INSERT INTO schema_migrations(version, applied_at) VALUES (7, NOW())");
+        await connection.query("COMMIT");
+        return true;
+    } catch (error) {
+        await connection.query("ROLLBACK");
+        throw error;
+    } finally { connection.release(); }
+}
+
 async function consumeGenerationAttempt(store, userId, nowMs = Date.now()) {
     if (!Number.isFinite(nowMs)) throw new TypeError("Generation attempt time must be a finite timestamp.");
     if (store?.isPostgres) return consumePostgresGenerationAttempt(store.pool, userId);
@@ -730,6 +907,8 @@ module.exports = {
     migrateGenerationRateLimitPostgres,
     migrateWorkoutIdempotency,
     migrateWorkoutIdempotencyPostgres,
+    migrateProfileAgeCompatibility,
+    migrateProfileAgeCompatibilityPostgres,
     consumeGenerationAttempt,
     GENERATION_RATE_LIMIT_SCHEMA,
     POSTGRES_GENERATION_RATE_LIMIT_SCHEMA,

@@ -10,7 +10,9 @@ const {
     migrateGenerationRateLimit,
     migrateGenerationRateLimitPostgres,
     migrateWorkoutIdempotency,
-    migrateWorkoutIdempotencyPostgres
+    migrateWorkoutIdempotencyPostgres,
+    migrateProfileAgeCompatibility,
+    migrateProfileAgeCompatibilityPostgres
 } = require("./database.cjs");
 
 function parseArgs(argv) {
@@ -27,7 +29,9 @@ function parseArgs(argv) {
     const target = targetArgs[0].slice("--target=".length);
     const migration = migrationArgs.length ? migrationArgs[0].slice("--migration=".length) : "planner";
     if (!["sqlite", "postgres"].includes(target)) throw new Error("Invalid target. Choose sqlite or postgres.");
-    if (!["planner", "diet", "rate-limit", "workout-idempotency"].includes(migration)) throw new Error("Invalid migration. Choose planner, diet, rate-limit, or workout-idempotency.");
+    if (!["planner", "diet", "rate-limit", "workout-idempotency", "profile-age-compatibility"].includes(migration)) {
+        throw new Error("Invalid migration. Choose planner, diet, rate-limit, workout-idempotency, or profile-age-compatibility.");
+    }
     const dbPath = dbPathArgs.length ? dbPathArgs[0].slice("--db-path=".length) : undefined;
     if (dbPathArgs.length && !dbPath.trim()) throw new Error("--db-path requires a non-empty path.");
     if (dbPathArgs.length && target !== "sqlite") throw new Error("--db-path can only be used with --target=sqlite.");
@@ -43,7 +47,9 @@ function safePostgresHost(connectionString) {
 
 async function runPlannerMigration({ target, migration = "planner", confirmPostgres = false, databaseUrl = "", pgSsl = false, sqlitePath }, deps = {}) {
     if (!["sqlite", "postgres"].includes(target)) throw new Error("Specify target sqlite or postgres.");
-    if (!["planner", "diet", "rate-limit", "workout-idempotency"].includes(migration)) throw new Error("Specify migration planner, diet, rate-limit, or workout-idempotency.");
+    if (!["planner", "diet", "rate-limit", "workout-idempotency", "profile-age-compatibility"].includes(migration)) {
+        throw new Error("Specify migration planner, diet, rate-limit, workout-idempotency, or profile-age-compatibility.");
+    }
     if (target === "postgres" && !confirmPostgres) throw new Error("PostgreSQL requires the additional --confirm-postgres flag.");
     if (target === "sqlite" && confirmPostgres) throw new Error("Do not use --confirm-postgres with the SQLite target.");
 
@@ -61,6 +67,8 @@ async function runPlannerMigration({ target, migration = "planner", confirmPostg
                 ? (deps.migrateGenerationRateLimitPostgres || migrateGenerationRateLimitPostgres)
                 : migration === "workout-idempotency"
                     ? (deps.migrateWorkoutIdempotencyPostgres || migrateWorkoutIdempotencyPostgres)
+                    : migration === "profile-age-compatibility"
+                        ? (deps.migrateProfileAgeCompatibilityPostgres || migrateProfileAgeCompatibilityPostgres)
                 : (deps.migratePostgres || migratePlannerPostgres);
         try { return await migrate(pool); }
         finally { await pool.end(); }
@@ -77,6 +85,8 @@ async function runPlannerMigration({ target, migration = "planner", confirmPostg
                 ? (deps.migrateGenerationRateLimit || migrateGenerationRateLimit)
                 : migration === "workout-idempotency"
                     ? (deps.migrateWorkoutIdempotency || migrateWorkoutIdempotency)
+                    : migration === "profile-age-compatibility"
+                        ? (deps.migrateProfileAgeCompatibility || migrateProfileAgeCompatibility)
                 : (deps.migrateSqlite || migratePlanner);
         return migrate(db);
     } finally { db.close(); }
@@ -95,7 +105,8 @@ async function main(argv = process.argv.slice(2), env = process.env, deps = {}) 
     const migrationName = migration === "diet"
         ? "Diet plan migration 4"
         : migration === "rate-limit" ? "AI generation rate limit migration 5"
-            : migration === "workout-idempotency" ? "Workout idempotency migration 6" : "Exercise Planner migration 3";
+            : migration === "workout-idempotency" ? "Workout idempotency migration 6"
+                : migration === "profile-age-compatibility" ? "Profile age compatibility migration 7" : "Exercise Planner migration 3";
     (deps.log || console.log)(applied ? `${migrationName} applied.` : `${migrationName} is already applied.`);
 }
 
