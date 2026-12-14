@@ -13,6 +13,7 @@
     "migrate:rate-limit": "node --env-file-if-exists=.env server/migrate-planner.cjs --migration=rate-limit",
     "migrate:workout-idempotency": "node --env-file-if-exists=.env server/migrate-planner.cjs --migration=workout-idempotency",
     "migrate:profile-age-compatibility": "node --env-file-if-exists=.env server/migrate-planner.cjs --migration=profile-age-compatibility",
+    "migrate:planner-ownership-compatibility": "node --env-file-if-exists=.env server/migrate-planner.cjs --migration=planner-ownership-compatibility",
     "test": "node --test"
   },
   "engines": {

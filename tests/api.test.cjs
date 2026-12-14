@@ -383,6 +383,28 @@ test("AI plan generation uses the authenticated profile and returns a validated 
     assert.equal(app.db.prepare("SELECT COUNT(*) AS count FROM planned_workout_days").get().count, 0);
 });
 
+test("a validated generated exercise preview can be approved and saved through the weekly plan API", async (t) => {
+    const provider = { async generateStructuredOutput() { return sampleGeneratedPlan(); } };
+    const { client } = await withServer(t, { planner: true, exercisePlanProvider: provider });
+    await client.signup("generated-plan-save@example.test");
+    await client.send("/api/planner/profile", { method: "PATCH", body: sampleFitnessProfile() });
+
+    const generated = await client.send("/api/plans/generate", {
+        method: "POST", body: { startDate: "2026-12-13" }
+    });
+    assert.equal(generated.response.status, 200);
+    assert.equal(generated.payload.preview.days.length, 7);
+
+    const saved = await client.send("/api/plans", {
+        method: "POST", body: generated.payload.preview
+    });
+    assert.equal(saved.response.status, 201);
+    assert.equal(saved.payload.plan.name, generated.payload.preview.name);
+    assert.equal(saved.payload.plan.days.length, 7);
+    assert.equal(saved.payload.plan.days.flatMap((day) => day.exercises).length,
+        generated.payload.preview.days.flatMap((day) => day.exercises).length);
+});
+
 test("AI plan generation requires authentication, a saved profile and a supported request body", async (t) => {
     let calls = 0;
     const provider = { async generateStructuredOutput() { calls += 1; return sampleGeneratedPlan(); } };

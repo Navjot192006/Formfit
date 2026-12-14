@@ -374,7 +374,7 @@ Put your PostgreSQL connection URI in `.env` as `DATABASE_URL=...`. A hosted pro
 npm.cmd run migrate:postgres
 ```
 
-Start the API again with `npm.cmd start`. When `DATABASE_URL` is set, the app uses PostgreSQL and initializes the base schema plus migrations 1 and 2. Normal startup does not apply migrations 3–7. The Exercise Planner, diet-plan persistence, generation rate limiting, workout-save idempotency, and legacy profile compatibility require migrations 3, 4, 5, 6, and 7 respectively. If `DATABASE_URL` is absent, the app stays in local SQLite mode. Never put the connection string in frontend files or commit `.env`.
+Start the API again with `npm.cmd start`. When `DATABASE_URL` is set, the app uses PostgreSQL and initializes the base schema plus migrations 1 and 2. Normal startup does not apply migrations 3–8. The Exercise Planner, diet-plan persistence, generation rate limiting, workout-save idempotency, legacy profile compatibility, and early planner ownership-schema repair require migrations 3, 4, 5, 6, 7, and 8 respectively. If `DATABASE_URL` is absent, the app stays in local SQLite mode. Never put the connection string in frontend files or commit `.env`.
 
 ---
 
@@ -400,13 +400,14 @@ In the Render web service, use the repository root, Node.js runtime, and `npm st
 
 Render supplies `PORT`; the server listens on that port and binds to `0.0.0.0` in production. The API uses credentialed CORS for the exact configured frontend origin, so keep Vercel's deployed domain in `FRONTEND_ORIGIN`. Local Live Server origins remain available outside production. Session cookies require HTTPS in production.
 
-The required schema migration order is **v1 → v2 → v3 → v4 → v5 → v6 → v7**. For PostgreSQL, normal server startup creates the base tables and records/applies v1 and v2. Migrations v3–v7 are explicit and have these dependencies and purposes:
+The required schema migration order is **v1 → v2 → v3 → v4 → v5 → v6 → v7 → v8**. For PostgreSQL, normal server startup creates the base tables and records/applies v1 and v2. Migrations v3–v8 are explicit and have these dependencies and purposes:
 
 - **v3 — Exercise Planner:** creates fitness profiles, plans, plan days, planned exercises, and exercise completions. It depends on the base users and workouts tables.
 - **v4 — Diet plans:** creates saved diet-plan storage. It depends on v3.
 - **v5 — AI generation rate limiting:** creates persistent per-user generation attempt tracking. It depends on v4; generation fails closed if the table is missing.
 - **v6 — Workout-save idempotency:** creates persistent user-scoped idempotency records and the supporting workout ownership index. It depends on v5; workout saves using idempotency keys require it.
 - **v7 — Legacy profile compatibility:** makes the obsolete `user_fitness_profiles.age` column nullable when it exists, preserving any existing values. The profile API does not collect or write age. It depends on v6 and is a forward correction for databases created from an older v3 profile schema.
+- **v8 — Planner ownership compatibility:** backfills plan-owner columns on early planner schemas and adds the composite ownership relationships used by plan saves and completion records. It depends on v7 and preserves existing planner rows.
 
 **Production safety:** do not run a production migration until you have a verified, restorable database backup and explicit approval for the target and operation. These migrations are not applied by normal server startup. Confirm the configured target before running each command. The exact existing PostgreSQL commands are:
 
@@ -416,9 +417,10 @@ npm.cmd run migrate:diet -- --target=postgres --confirm-postgres
 npm.cmd run migrate:rate-limit -- --target=postgres --confirm-postgres
 npm.cmd run migrate:workout-idempotency -- --target=postgres --confirm-postgres
 npm.cmd run migrate:profile-age-compatibility -- --target=postgres --confirm-postgres
+npm.cmd run migrate:planner-ownership-compatibility -- --target=postgres --confirm-postgres
 ```
 
-Run the five commands in the order shown, after v1 and v2 have been initialized. They are documentation only here and have not been run. No migration is run by the frontend deployment.
+Run only the migration commands that are missing from the verified target's migration history, in version order, after v1 and v2 have been initialized. No migration is run by the frontend deployment. Take and verify a restorable backup before any production migration.
 
 This documents the expected configuration only; it does not verify a live Vercel or Render deployment.
 

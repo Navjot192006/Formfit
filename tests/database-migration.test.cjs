@@ -12,8 +12,12 @@ const {
     migratePlannerPostgres,
     migrateDiet,
     migrateDietPostgres,
+    migrateGenerationRateLimit,
+    migrateWorkoutIdempotency,
     migrateProfileAgeCompatibility,
     migrateProfileAgeCompatibilityPostgres,
+    migratePlannerOwnershipCompatibility,
+    migratePlannerOwnershipCompatibilityPostgres,
     DIET_SCHEMA,
     PLANNER_SCHEMA,
     POSTGRES_SCHEMA
@@ -487,4 +491,127 @@ test("profile compatibility migration 7 is an explicit CLI choice", async () => 
     });
     assert.equal(selected, "profile-age-compatibility");
     await assert.rejects(runPlannerMigration({ target: "postgres", migration: "profile-age-compatibility" }, {}), /confirm-postgres/);
+});
+
+test("planner ownership compatibility migration 8 is idempotent on a complete SQLite planner and preserves rows", () => {
+    const db = openDatabase(":memory:");
+    try {
+        migratePlanner(db);
+        migrateDiet(db);
+        migrateGenerationRateLimit(db);
+        migrateWorkoutIdempotency(db);
+        migrateProfileAgeCompatibility(db);
+        const now = "2026-12-14T00:00:00.000Z";
+        db.prepare("INSERT INTO users (id, name, email, created_at) VALUES (?, ?, ?, ?)")
+            .run("planner-v8-user", "Planner V8", "planner-v8@example.test", now);
+        db.prepare(`INSERT INTO exercise_plans
+            (id,user_id,name,fitness_goal,experience_level,creation_method,start_date,end_date,status,notes,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+            .run("planner-v8-plan", "planner-v8-user", "V8 plan", "strength", "beginner", "manual", "2026-12-13", "2026-12-19", "draft", "", now, now);
+        db.prepare(`INSERT INTO planned_workout_days
+            (id,plan_id,user_id,day_of_week,is_rest_day,title,sort_order) VALUES (?,?,?,?,?,?,?)`)
+            .run("planner-v8-day", "planner-v8-plan", "planner-v8-user", 0, 1, "Rest", 0);
+
+        assert.equal(migratePlannerOwnershipCompatibility(db), true);
+        assert.equal(migratePlannerOwnershipCompatibility(db), false);
+        assert.equal(db.prepare("SELECT user_id FROM planned_workout_days WHERE id = ?").get("planner-v8-day").user_id, "planner-v8-user");
+        assert.equal(db.prepare("SELECT COUNT(*) AS count FROM exercise_plans").get().count, 1);
+        assert.equal(db.prepare("SELECT COUNT(*) AS count FROM planned_workout_days").get().count, 1);
+        assert.ok(db.prepare("SELECT 1 FROM schema_migrations WHERE version = 8").get());
+    } finally {
+        db.close();
+    }
+});
+
+test("planner ownership compatibility migration 8 refuses incomplete SQLite schema without recording success", () => {
+    const db = openDatabase(":memory:");
+    try {
+        db.prepare("INSERT INTO schema_migrations(version,applied_at) VALUES (7,?)").run("2026-12-14T00:00:00.000Z");
+        db.exec(`CREATE TABLE exercise_plans (id TEXT PRIMARY KEY, user_id TEXT NOT NULL);
+            CREATE TABLE planned_workout_days (id TEXT PRIMARY KEY, plan_id TEXT NOT NULL);
+            CREATE TABLE planned_exercises (id TEXT PRIMARY KEY, day_id TEXT NOT NULL, plan_id TEXT NOT NULL, user_id TEXT NOT NULL, exercise_id TEXT NOT NULL);
+            CREATE TABLE exercise_completions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, plan_id TEXT NOT NULL, planned_exercise_id TEXT NOT NULL, exercise_id TEXT NOT NULL);`);
+        assert.throws(() => migratePlannerOwnershipCompatibility(db), /missing required ownership columns/);
+        assert.equal(db.prepare("SELECT 1 FROM schema_migrations WHERE version = 8").get(), undefined);
+    } finally {
+        db.close();
+    }
+});
+
+test("planner ownership compatibility migration 8 does not mark SQLite complete without composite ownership foreign keys", () => {
+    const db = openDatabase(":memory:");
+    try {
+        db.prepare("INSERT INTO schema_migrations(version,applied_at) VALUES (7,?)").run("2026-12-14T00:00:00.000Z");
+        db.exec(`CREATE TABLE exercise_plans (id TEXT PRIMARY KEY, user_id TEXT NOT NULL);
+            CREATE TABLE planned_workout_days (id TEXT PRIMARY KEY, plan_id TEXT NOT NULL, user_id TEXT NOT NULL);
+            CREATE TABLE planned_exercises (id TEXT PRIMARY KEY, day_id TEXT NOT NULL, plan_id TEXT NOT NULL, user_id TEXT NOT NULL, exercise_id TEXT NOT NULL);
+            CREATE TABLE exercise_completions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, plan_id TEXT NOT NULL, planned_exercise_id TEXT NOT NULL, exercise_id TEXT NOT NULL);`);
+        assert.throws(() => migratePlannerOwnershipCompatibility(db), /missing an approved composite ownership foreign key/);
+        assert.equal(db.prepare("SELECT 1 FROM schema_migrations WHERE version = 8").get(), undefined);
+    } finally {
+        db.close();
+    }
+});
+
+test("PostgreSQL planner ownership migration 8 backfills ownership and adds composite constraints transactionally", async () => {
+    const calls = [];
+    let released = false;
+    const pool = { async connect() { return {
+        async query(sql, values) {
+            const normalized = sql.replace(/\s+/g, " ").trim();
+            calls.push({ sql: normalized, values });
+            if (normalized.includes("schema_migrations WHERE version = 7")) return { rowCount: 1, rows: [{}] };
+            if (normalized.includes("schema_migrations WHERE version = 8")) return { rowCount: 0, rows: [] };
+            if (normalized.includes("information_schema.tables")) return { rowCount: 4, rows: [] };
+            if (normalized.includes("WHERE day.user_id IS NULL")) return { rowCount: 1, rows: [{ count: 0 }] };
+            if (normalized.includes("WHERE exercise.plan_id IS NULL")) return { rowCount: 1, rows: [{ count: 0 }] };
+            if (normalized.includes("WHERE plan.id IS NULL OR exercise.id IS NULL")) return { rowCount: 1, rows: [{ count: 0 }] };
+            if (normalized.includes("FROM pg_constraint")) return { rowCount: 0, rows: [] };
+            return { rowCount: 1, rows: [] };
+        },
+        release() { released = true; }
+    }; } };
+
+    assert.equal(await migratePlannerOwnershipCompatibilityPostgres(pool), true);
+    const sql = calls.map(({ sql: statement }) => statement);
+    assert.ok(sql.indexOf("UPDATE planned_workout_days AS day SET user_id = plan.user_id FROM exercise_plans AS plan WHERE day.plan_id = plan.id AND day.user_id IS NULL") <
+        sql.indexOf("ALTER TABLE planned_workout_days ALTER COLUMN user_id SET NOT NULL"));
+    assert.ok(sql.some((statement) => statement.includes("ADD COLUMN IF NOT EXISTS plan_id TEXT")));
+    assert.ok(sql.some((statement) => statement.includes("FOREIGN KEY (plan_id, user_id) REFERENCES exercise_plans(id, user_id) ON DELETE CASCADE")));
+    assert.ok(sql.some((statement) => statement.includes("FOREIGN KEY (planned_exercise_id, plan_id, user_id, exercise_id) REFERENCES planned_exercises(id, plan_id, user_id, exercise_id) ON DELETE RESTRICT")));
+    assert.ok(sql.includes("INSERT INTO schema_migrations(version, applied_at) VALUES (8, NOW())"));
+    assert.ok(sql.includes("COMMIT"));
+    assert.equal(released, true);
+
+    const failedCalls = [];
+    const failingPool = { async connect() { return {
+        async query(statement) {
+            const normalized = statement.replace(/\s+/g, " ").trim();
+            failedCalls.push(normalized);
+            if (normalized.includes("schema_migrations WHERE version = 7")) return { rowCount: 1, rows: [{}] };
+            if (normalized.includes("schema_migrations WHERE version = 8")) return { rowCount: 0, rows: [] };
+            if (normalized.includes("information_schema.tables")) return { rowCount: 4, rows: [] };
+            if (normalized.includes("WHERE day.user_id IS NULL")) return { rowCount: 1, rows: [{ count: 0 }] };
+            if (normalized.includes("WHERE exercise.plan_id IS NULL")) return { rowCount: 1, rows: [{ count: 1 }] };
+            return { rowCount: 1, rows: [] };
+        },
+        release() {}
+    }; } };
+    await assert.rejects(migratePlannerOwnershipCompatibilityPostgres(failingPool), /without matching day ownership/);
+    assert.ok(failedCalls.includes("ROLLBACK"));
+    assert.equal(failedCalls.some((statement) => statement.includes("VALUES (8, NOW())")), false);
+});
+
+test("planner ownership compatibility migration 8 is selected explicitly by the CLI", async () => {
+    assert.deepEqual(parseArgs(["--target=sqlite", "--migration=planner-ownership-compatibility"]), {
+        target: "sqlite",
+        migration: "planner-ownership-compatibility"
+    });
+    let selected = "";
+    await runPlannerMigration({ target: "sqlite", migration: "planner-ownership-compatibility", sqlitePath: "isolated-planner-v8.sqlite" }, {
+        openSqlite: () => ({ exec() {}, close() {} }),
+        migratePlannerOwnershipCompatibility: () => { selected = "planner-ownership-compatibility"; return true; }
+    });
+    assert.equal(selected, "planner-ownership-compatibility");
+    await assert.rejects(runPlannerMigration({ target: "postgres", migration: "planner-ownership-compatibility" }, {}), /confirm-postgres/);
 });

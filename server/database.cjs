@@ -453,6 +453,162 @@ async function migrateProfileAgeCompatibilityPostgres(pool) {
     } finally { connection.release(); }
 }
 
+function migratePlannerOwnershipCompatibility(database) {
+    if (database?.__formfitPostgres) return migratePlannerOwnershipCompatibilityPostgres(database.pool);
+    database.exec("BEGIN IMMEDIATE");
+    try {
+        if (!database.prepare("SELECT 1 FROM schema_migrations WHERE version = 7").get()) {
+            throw new Error("Migration version 7 must be applied before planner ownership compatibility migration version 8.");
+        }
+        if (database.prepare("SELECT 1 FROM schema_migrations WHERE version = 8").get()) {
+            database.exec("COMMIT");
+            return false;
+        }
+
+        const requiredColumns = {
+            exercise_plans: ["id", "user_id"],
+            planned_workout_days: ["id", "plan_id", "user_id"],
+            planned_exercises: ["id", "day_id", "plan_id", "user_id", "exercise_id"],
+            exercise_completions: ["id", "user_id", "plan_id", "planned_exercise_id", "exercise_id"]
+        };
+        for (const [table, expected] of Object.entries(requiredColumns)) {
+            const columns = new Set(database.prepare("PRAGMA table_info(" + quoteSqlIdentifier(table) + ")").all().map(({ name }) => name));
+            if (expected.some((column) => !columns.has(column))) {
+                throw new Error("SQLite planner schema is missing required ownership columns; version 8 cannot safely repair this database automatically.");
+            }
+        }
+        const hasForeignKey = (sourceTable, targetTable, columns, onDelete) => {
+            const rows = database.prepare("PRAGMA foreign_key_list(" + quoteSqlIdentifier(sourceTable) + ")").all();
+            const groups = new Map();
+            for (const row of rows) {
+                if (!groups.has(row.id)) groups.set(row.id, []);
+                groups.get(row.id).push(row);
+            }
+            return [...groups.values()].some((group) => {
+                const ordered = group.sort((left, right) => left.seq - right.seq);
+                return ordered.length === columns.length && ordered.every((row, index) =>
+                    row.table === targetTable && row.from === columns[index][0] && row.to === columns[index][1] &&
+                    String(row.on_delete).toUpperCase() === onDelete
+                );
+            });
+        };
+        const requiredForeignKeys = [
+            ["planned_workout_days", "exercise_plans", [["plan_id", "id"], ["user_id", "user_id"]], "CASCADE"],
+            ["planned_exercises", "planned_workout_days", [["day_id", "id"], ["plan_id", "plan_id"], ["user_id", "user_id"]], "CASCADE"],
+            ["exercise_completions", "exercise_plans", [["plan_id", "id"], ["user_id", "user_id"]], "CASCADE"],
+            ["exercise_completions", "planned_exercises", [["planned_exercise_id", "id"], ["plan_id", "plan_id"], ["user_id", "user_id"], ["exercise_id", "exercise_id"]], "RESTRICT"]
+        ];
+        if (requiredForeignKeys.some(([source, target, columns, onDelete]) => !hasForeignKey(source, target, columns, onDelete))) {
+            throw new Error("SQLite planner schema is missing an approved composite ownership foreign key; version 8 cannot safely repair this database automatically.");
+        }
+        if (database.prepare("PRAGMA foreign_key_check").all().length) {
+            throw new Error("SQLite planner ownership migration found a broken foreign-key reference.");
+        }
+        database.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (8, ?)").run(new Date().toISOString());
+        database.exec("COMMIT");
+        return true;
+    } catch (error) {
+        database.exec("ROLLBACK");
+        throw error;
+    }
+}
+
+async function migratePlannerOwnershipCompatibilityPostgres(pool) {
+    const connection = await pool.connect();
+    try {
+        await connection.query("BEGIN");
+        const dependency = await connection.query("SELECT 1 FROM schema_migrations WHERE version = 7");
+        if (!dependency.rowCount) {
+            throw new Error("Migration version 7 must be applied before planner ownership compatibility migration version 8.");
+        }
+        const applied = await connection.query("SELECT 1 FROM schema_migrations WHERE version = 8");
+        if (applied.rowCount) {
+            await connection.query("COMMIT");
+            return false;
+        }
+
+        const tables = await connection.query(`SELECT table_name FROM information_schema.tables
+            WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`, [[
+            "exercise_plans", "planned_workout_days", "planned_exercises", "exercise_completions"
+        ]]);
+        if (tables.rowCount !== 4) throw new Error("Planner migration version 3 must create all four plan tables before migration version 8.");
+
+        // These additive columns repair early v3 installations. Their values are derived
+        // from the existing parent records; no plan, exercise, or completion row is replaced.
+        await connection.query("CREATE UNIQUE INDEX IF NOT EXISTS idx_exercise_plans_id_user_v8 ON exercise_plans(id, user_id)");
+        await connection.query("ALTER TABLE planned_workout_days ADD COLUMN IF NOT EXISTS user_id TEXT");
+        await connection.query(`UPDATE planned_workout_days AS day
+            SET user_id = plan.user_id
+            FROM exercise_plans AS plan
+            WHERE day.plan_id = plan.id AND day.user_id IS NULL`);
+        const invalidDays = await connection.query(`SELECT COUNT(*)::INTEGER AS count
+            FROM planned_workout_days AS day
+            LEFT JOIN exercise_plans AS plan ON plan.id = day.plan_id
+            WHERE day.user_id IS NULL OR plan.id IS NULL OR day.user_id <> plan.user_id`);
+        if (Number(invalidDays.rows[0].count) > 0) {
+            throw new Error("Planner migration version 8 found plan days without matching plan ownership; no schema changes were committed.");
+        }
+        await connection.query("ALTER TABLE planned_workout_days ALTER COLUMN user_id SET NOT NULL");
+        await connection.query("CREATE UNIQUE INDEX IF NOT EXISTS idx_planned_days_id_plan_user_v8 ON planned_workout_days(id, plan_id, user_id)");
+
+        await connection.query("ALTER TABLE planned_exercises ADD COLUMN IF NOT EXISTS plan_id TEXT");
+        await connection.query("ALTER TABLE planned_exercises ADD COLUMN IF NOT EXISTS user_id TEXT");
+        await connection.query(`UPDATE planned_exercises AS exercise
+            SET plan_id = day.plan_id, user_id = day.user_id
+            FROM planned_workout_days AS day
+            WHERE exercise.day_id = day.id AND (exercise.plan_id IS NULL OR exercise.user_id IS NULL)`);
+        const invalidExercises = await connection.query(`SELECT COUNT(*)::INTEGER AS count
+            FROM planned_exercises AS exercise
+            LEFT JOIN planned_workout_days AS day ON day.id = exercise.day_id
+            WHERE exercise.plan_id IS NULL OR exercise.user_id IS NULL OR day.id IS NULL
+                OR exercise.plan_id <> day.plan_id OR exercise.user_id <> day.user_id`);
+        if (Number(invalidExercises.rows[0].count) > 0) {
+            throw new Error("Planner migration version 8 found exercises without matching day ownership; no schema changes were committed.");
+        }
+        await connection.query("ALTER TABLE planned_exercises ALTER COLUMN plan_id SET NOT NULL");
+        await connection.query("ALTER TABLE planned_exercises ALTER COLUMN user_id SET NOT NULL");
+        await connection.query("CREATE UNIQUE INDEX IF NOT EXISTS idx_planned_exercises_id_plan_user_v8 ON planned_exercises(id, plan_id, user_id)");
+        await connection.query("CREATE UNIQUE INDEX IF NOT EXISTS idx_planned_exercises_id_plan_user_exercise_v8 ON planned_exercises(id, plan_id, user_id, exercise_id)");
+
+        const invalidCompletions = await connection.query(`SELECT COUNT(*)::INTEGER AS count
+            FROM exercise_completions AS completion
+            LEFT JOIN exercise_plans AS plan ON plan.id = completion.plan_id
+            LEFT JOIN planned_exercises AS exercise ON exercise.id = completion.planned_exercise_id
+            WHERE plan.id IS NULL OR exercise.id IS NULL OR completion.user_id <> plan.user_id
+                OR exercise.plan_id <> completion.plan_id OR exercise.user_id <> completion.user_id
+                OR exercise.exercise_id <> completion.exercise_id`);
+        if (Number(invalidCompletions.rows[0].count) > 0) {
+            throw new Error("Planner migration version 8 found completion records that do not match their plan, owner, and exercise; no schema changes were committed.");
+        }
+
+        const addConstraintIfMissing = async (table, names, statement) => {
+            const existing = await connection.query(`SELECT 1 FROM pg_constraint
+                WHERE conrelid = to_regclass($1) AND conname = ANY($2::text[])`, [table, names]);
+            if (!existing.rowCount) await connection.query(statement);
+        };
+        await addConstraintIfMissing("planned_workout_days", ["planner_v8_days_owner_fkey", "planned_workout_days_plan_id_user_id_fkey"],
+            "ALTER TABLE planned_workout_days ADD CONSTRAINT planner_v8_days_owner_fkey FOREIGN KEY (plan_id, user_id) REFERENCES exercise_plans(id, user_id) ON DELETE CASCADE");
+        await addConstraintIfMissing("planned_exercises", ["planner_v8_exercises_day_owner_fkey", "planned_exercises_day_id_plan_id_user_id_fkey"],
+            "ALTER TABLE planned_exercises ADD CONSTRAINT planner_v8_exercises_day_owner_fkey FOREIGN KEY (day_id, plan_id, user_id) REFERENCES planned_workout_days(id, plan_id, user_id) ON DELETE CASCADE");
+
+        // Replace the early single-column completion references with the approved
+        // owner-scoped composite keys. The replacement constraints preserve every row.
+        await connection.query("ALTER TABLE exercise_completions DROP CONSTRAINT IF EXISTS exercise_completions_plan_id_fkey");
+        await connection.query("ALTER TABLE exercise_completions DROP CONSTRAINT IF EXISTS exercise_completions_planned_exercise_id_fkey");
+        await addConstraintIfMissing("exercise_completions", ["planner_v8_completions_plan_owner_fkey", "exercise_completions_plan_id_user_id_fkey"],
+            "ALTER TABLE exercise_completions ADD CONSTRAINT planner_v8_completions_plan_owner_fkey FOREIGN KEY (plan_id, user_id) REFERENCES exercise_plans(id, user_id) ON DELETE CASCADE");
+        await addConstraintIfMissing("exercise_completions", ["planner_v8_completions_exercise_match_fkey", "exercise_completions_planned_exercise_id_plan_id_user_id_exercise_id_fkey"],
+            "ALTER TABLE exercise_completions ADD CONSTRAINT planner_v8_completions_exercise_match_fkey FOREIGN KEY (planned_exercise_id, plan_id, user_id, exercise_id) REFERENCES planned_exercises(id, plan_id, user_id, exercise_id) ON DELETE RESTRICT");
+
+        await connection.query("INSERT INTO schema_migrations(version, applied_at) VALUES (8, NOW())");
+        await connection.query("COMMIT");
+        return true;
+    } catch (error) {
+        await connection.query("ROLLBACK");
+        throw error;
+    } finally { connection.release(); }
+}
+
 async function consumeGenerationAttempt(store, userId, nowMs = Date.now()) {
     if (!Number.isFinite(nowMs)) throw new TypeError("Generation attempt time must be a finite timestamp.");
     if (store?.isPostgres) return consumePostgresGenerationAttempt(store.pool, userId);
@@ -909,6 +1065,8 @@ module.exports = {
     migrateWorkoutIdempotencyPostgres,
     migrateProfileAgeCompatibility,
     migrateProfileAgeCompatibilityPostgres,
+    migratePlannerOwnershipCompatibility,
+    migratePlannerOwnershipCompatibilityPostgres,
     consumeGenerationAttempt,
     GENERATION_RATE_LIMIT_SCHEMA,
     POSTGRES_GENERATION_RATE_LIMIT_SCHEMA,
