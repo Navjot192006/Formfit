@@ -111,9 +111,7 @@ function readCachedUser() {
 async function refreshSession() {
     let user = null;
     try {
-        const result = await request("/auth/me");
-        user = result.user || null;
-        cacheUser(user);
+        user = await refreshCurrentUser();
     } catch {
         cacheUser(null);
     }
@@ -206,6 +204,13 @@ await refreshSession();
 
 export function getCurrentUser() {
     return readCachedUser();
+}
+
+export async function refreshCurrentUser() {
+    const result = await request("/auth/me", { cache: "no-store" });
+    const user = result.user || null;
+    cacheUser(user);
+    return user;
 }
 
 export function getCurrentUserId() {

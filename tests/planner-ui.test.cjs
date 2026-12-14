@@ -53,6 +53,9 @@ test("planner navigation sends guests through sign-in and signed-in users to the
     assert.equal(postLoginDestination("user", "https://example.com"), "history.html");
     const authSource = fs.readFileSync(path.join(__dirname, "..", "auth.js"), "utf8");
     assert.match(authSource, /postLoginDestination\(account\.role, requestedNext\)/);
+    assert.equal((authSource.match(/if \(user\) location\.replace\(postLoginDestination\(user\.role, requestedNext\)\)/g) || []).length, 2,
+        "already signed-in users should return to the requested page from login and signup");
+    assert.match(authSource, /const requestedNext = new URLSearchParams\(location\.search\)\.get\("next"\)/);
 });
 
 function validDays() {
@@ -138,6 +141,16 @@ test("planner access gate and plan list loading, empty, ready, and error states 
     assert.equal(planListState({ plans: [] }), "empty");
     assert.equal(planListState({ plans: [{ id: "plan-1" }] }), "plans");
     assert.equal(planListState({ error: new Error("offline") }), "error");
+});
+
+test("planner verifies the live server session before showing sign-in-required UI", () => {
+    const source = fs.readFileSync(path.join(__dirname, "..", "planner.js"), "utf8");
+    assert.match(source, /user = await refreshCurrentUser\(\)/);
+    assert.match(source, /if \(!canAccessPlanner\(user\)\) \{\s*showLoginRequired\(\)/);
+    assert.match(source, /const user = await refreshCurrentUser\(\)/);
+    assert.match(source, /Your account is signed in, but the planner rejected this request/);
+    assert.match(source, /We couldn't verify your sign-in\. Check your connection and reload the planner/);
+    assert.match(source, /window\.addEventListener\("storage", \(event\) => \{\s*if \(event\.key === "ff_current_user"\) void initialize\(\)/);
 });
 
 test("planner screen maps API authentication, missing-plan, and conflict errors clearly", async () => {

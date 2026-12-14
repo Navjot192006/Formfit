@@ -1,10 +1,10 @@
 import {
     createExercisePlan,
     completePlannedExercise,
-    getCurrentUser,
     getExercisePlan,
     getExercisePlans,
     getFitnessProfile,
+    refreshCurrentUser,
     getSavedDietPlans,
     getWorkouts,
     generateDietPlan,
@@ -323,8 +323,22 @@ function resetDietPreferenceFields() {
     dietPreview = null;
 }
 
-function handlePlannerAuthError(error) {
-    if (error?.status === 401 || error?.status === 403) showLoginRequired();
+async function handlePlannerAuthError(error) {
+    if (error?.status === 403) {
+        setStatus("Your account is signed in but does not have access to this planner action.", "error");
+        return;
+    }
+    if (error?.status !== 401) return;
+    try {
+        const user = await refreshCurrentUser();
+        if (!canAccessPlanner(user)) {
+            showLoginRequired();
+            return;
+        }
+        setStatus("Your account is signed in, but the planner rejected this request. Reload the page and try again.", "error");
+    } catch {
+        setStatus("We couldn't verify your sign-in. Check your connection and reload the planner.", "error");
+    }
 }
 
 function renderPlanList(plans = [], { loading = false, error = null } = {}) {
@@ -354,7 +368,7 @@ async function loadPlans(status = "") {
         renderPlanList(plans || []);
     } catch (error) {
         renderPlanList([], { error });
-        if (error?.status === 401) showLoginRequired();
+        if (error?.status === 401) void handlePlannerAuthError(error);
     }
 }
 
@@ -377,7 +391,7 @@ async function openPlan(id) {
         setStatus(plannerErrorMessage(error), "error");
         byId("planDetail").innerHTML = `<div class="planner-empty"><h3>Could not open this plan</h3><p>${escapeHtml(plannerErrorMessage(error))}</p></div>`;
         if (error?.status === 404) selectedPlanId = null;
-        if (error?.status === 401) showLoginRequired();
+        if (error?.status === 401) void handlePlannerAuthError(error);
     }
 }
 
@@ -409,7 +423,18 @@ function showLoginRequired() {
 }
 
 async function initialize() {
-    if (!canAccessPlanner(getCurrentUser())) {
+    let user;
+    try {
+        // Recheck the HttpOnly server session before showing the sign-in gate.
+        // The cached navbar profile can briefly outlive a session change in another tab.
+        user = await refreshCurrentUser();
+    } catch {
+        byId("plannerGate").hidden = true;
+        byId("plannerApp").hidden = false;
+        setStatus("We couldn't verify your sign-in. Check your connection and reload the planner.", "error");
+        return;
+    }
+    if (!canAccessPlanner(user)) {
         showLoginRequired();
         return;
     }
@@ -423,7 +448,7 @@ async function initialize() {
     } catch (error) {
         setStatus(plannerErrorMessage(error), "error");
         if (error?.status === 401) {
-            showLoginRequired();
+            await handlePlannerAuthError(error);
             return;
         }
     }
@@ -654,7 +679,7 @@ byId("profileForm").addEventListener("submit", async (event) => {
         setStatus("Your fitness profile has been saved.", "success");
     } catch (error) {
         setStatus(plannerErrorMessage(error), "error");
-        if (error?.status === 401) showLoginRequired();
+        if (error?.status === 401) void handlePlannerAuthError(error);
     } finally {
         button.disabled = false;
         button.innerHTML = "Save fitness profile <span>→</span>";
@@ -740,7 +765,7 @@ async function showAnalyzerWorkoutChoices(plannedExerciseId) {
 function showCompletionError(error) {
     setStatus(plannerErrorMessage(error), "error");
     if (activePlan) renderPlanDetails(activePlan);
-    if (error?.status === 401) showLoginRequired();
+    if (error?.status === 401) void handlePlannerAuthError(error);
 }
 
 byId("planDetail").addEventListener("click", (event) => {
@@ -847,10 +872,15 @@ byId("planDetail").addEventListener("submit", async (event) => {
         await loadPlans(byId("planStatusFilter").value);
     } catch (error) {
         setStatus(plannerErrorMessage(error), "error");
-        if (error?.status === 401) showLoginRequired();
+        if (error?.status === 401) void handlePlannerAuthError(error);
     } finally {
         button.disabled = false;
     }
 });
 
 initialize();
+
+// Keep an already-open planner in sync when the user signs in or out in another tab.
+window.addEventListener("storage", (event) => {
+    if (event.key === "ff_current_user") void initialize();
+});

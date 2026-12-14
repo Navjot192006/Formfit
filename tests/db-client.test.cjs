@@ -253,6 +253,37 @@ test("frontend API client preserves production URL selection and existing sessio
     assert.equal([...storage.keys()].some((key) => /token|bearer|auth/i.test(key)), false);
 });
 
+test("frontend can refresh the authenticated user from the server instead of trusting a stale cache", async (t) => {
+    const storage = new Map();
+    const calls = [];
+    const responses = [jsonResponse({ user: null })];
+    setTestGlobal(t, "location", { port: "5500", protocol: "http:", hostname: "127.0.0.1" });
+    setTestGlobal(t, "localStorage", {
+        getItem: (key) => storage.get(key) ?? null,
+        setItem: (key, value) => storage.set(key, String(value)),
+        removeItem: (key) => storage.delete(key)
+    });
+    setTestGlobal(t, "fetch", async (url, options) => {
+        calls.push({ url: String(url), options });
+        const response = responses.shift();
+        assert.ok(response, "No mocked response queued");
+        return response;
+    });
+
+    const api = await import(pathToFileURL(path.resolve(__dirname, "../db.js")).href + `?refresh-user=${Date.now()}`);
+    const signedInUser = { id: "server-user", name: "Server User", role: "teacher" };
+    responses.push(jsonResponse({ user: signedInUser }));
+    assert.deepEqual(await api.refreshCurrentUser(), signedInUser);
+    assert.deepEqual(api.getCurrentUser(), signedInUser);
+    assert.equal(calls[1].url, "http://127.0.0.1:5501/api/auth/me");
+    assert.equal(calls[1].options.credentials, "include");
+    assert.equal(calls[1].options.cache, "no-store");
+
+    responses.push(jsonResponse({ user: null }));
+    assert.equal(await api.refreshCurrentUser(), null);
+    assert.equal(api.getCurrentUser(), null);
+});
+
 test("frontend API client uses an explicitly configured deployed backend URL", async (t) => {
     const calls = [];
     const responses = [jsonResponse({ user: null })];

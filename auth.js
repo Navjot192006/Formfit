@@ -18,6 +18,7 @@ import { postLoginDestination } from "./planner-access.js";
 const $ = (id) => document.getElementById(id);
 const page = document.body.dataset.page;
 const user = getCurrentUser();
+const requestedNext = new URLSearchParams(location.search).get("next");
 
 const emailOk = (v) => /^\S+@\S+\.\S+$/.test(v);
 
@@ -91,7 +92,7 @@ $("password")?.addEventListener("input", (e) => {
 
 if (page === "signup") {
 
-    if (user) location.replace(user.role === "teacher" ? "coach-hub.html" : "history.html");
+    if (user) location.replace(postLoginDestination(user.role, requestedNext));
 
     $("authForm").addEventListener("submit", async (e) => {
         e.preventDefault();
@@ -128,7 +129,7 @@ if (page === "signup") {
 
 if (page === "login") {
 
-    if (user) location.replace(user.role === "teacher" ? "coach-hub.html" : "history.html");
+    if (user) location.replace(postLoginDestination(user.role, requestedNext));
 
     $("authForm").addEventListener("submit", async (e) => {
         e.preventDefault();
@@ -155,7 +156,6 @@ if (page === "login") {
                 time: Date.now()
             }));
 
-            const requestedNext = new URLSearchParams(location.search).get("next");
             location.assign(postLoginDestination(account.role, requestedNext));
         } catch (err) {
             say(msg, err.message);
