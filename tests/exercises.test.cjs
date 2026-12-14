@@ -94,6 +94,71 @@ function samples(values, start = 0, step = 0.2) {
     return values.map((value, index) => frame(start + index * step, value.values || value, value.options || {}));
 }
 
+function pushUpLandmarkFrame(time, elbowDegrees, visible = true) {
+    const visibility = visible ? 0.96 : 0.1;
+    const landmarks = Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, z: 0, visibility }));
+    const sides = [
+        { shoulder: 11, elbow: 13, wrist: 15, hip: 23, knee: 25, ankle: 27, sign: -1 },
+        { shoulder: 12, elbow: 14, wrist: 16, hip: 24, knee: 26, ankle: 28, sign: 1 }
+    ];
+    for (const side of sides) {
+        const xOffset = side.sign * 0.004;
+        const shoulder = { x: 0.3 + xOffset, y: 0.4, visibility };
+        const elbow = { x: 0.4 + xOffset, y: 0.4, visibility };
+        const wristDirection = (180 - elbowDegrees) * Math.PI / 180;
+        const wrist = {
+            x: elbow.x + 0.12 * Math.cos(wristDirection),
+            y: elbow.y + 0.12 * Math.sin(wristDirection),
+            visibility
+        };
+        const hip = { x: 0.6 + xOffset, y: 0.405, visibility };
+        const knee = { x: 0.72 + xOffset, y: 0.413, visibility };
+        const ankle = { x: 0.86 + xOffset, y: 0.42, visibility };
+        Object.assign(landmarks, {
+            [side.shoulder]: shoulder,
+            [side.elbow]: elbow,
+            [side.wrist]: wrist,
+            [side.hip]: hip,
+            [side.knee]: knee,
+            [side.ankle]: ankle
+        });
+    }
+    const angles = {};
+    for (const side of sides) {
+        angles[`${side.sign < 0 ? "left" : "right"}Elbow`] = calculateAngle(
+            landmarks[side.shoulder], landmarks[side.elbow], landmarks[side.wrist]
+        );
+    }
+    return { time, landmarks, angles };
+}
+
+function pushUpLandmarkSequence({ step, reps = 1, descentSeconds = 0.6, ascentSeconds = 0.7 }) {
+    const frames = [];
+    let time = 0;
+    const hold = (angle, seconds) => {
+        const count = Math.max(2, Math.round(seconds / step));
+        for (let index = 0; index < count; index++) {
+            frames.push(pushUpLandmarkFrame(time, angle));
+            time += step;
+        }
+    };
+    const ramp = (from, to, seconds) => {
+        const count = Math.max(3, Math.round(seconds / step));
+        for (let index = 1; index <= count; index++) {
+            frames.push(pushUpLandmarkFrame(time, from + (to - from) * index / count));
+            time += step;
+        }
+    };
+    hold(170, 0.28);
+    for (let rep = 0; rep < reps; rep++) {
+        ramp(170, 92, descentSeconds);
+        hold(92, 0.16);
+        ramp(92, 170, ascentSeconds);
+        hold(170, 0.28);
+    }
+    return frames;
+}
+
 test("landmark, visibility and exercise dispatcher guards", () => {
     assert.equal(calculateAngle({ x: 0, y: 0 }, { x: 0, y: 1 }, { x: 1, y: 1 }), 90);
     assert.equal(calculateAngle(null, { x: 0, y: 1 }, { x: 1, y: 1 }), null);
@@ -161,6 +226,34 @@ test("push-up detects a complete aligned cycle and rejects partial or tracking-b
     const poorLineRep = pushUp.detectPushUpReps(poorLine);
     assert.equal(poorLineRep.length, 1);
     assert.ok(poorLineRep[0].metrics.maxBodyLineDeviation > 0.2);
+});
+
+test("push-up counts complete geometric landmark cycles at 25 and 30 FPS across controlled tempos", () => {
+    for (const settings of [
+        { step: 1 / 25, reps: 2, descentSeconds: 0.6, ascentSeconds: 0.7 },
+        { step: 1 / 30, reps: 1, descentSeconds: 1.1, ascentSeconds: 1.2 }
+    ]) {
+        const frames = pushUpLandmarkSequence(settings);
+        const result = dispatcher.analyzeExpandedExercise("push-up", frames, {
+            sessionDuration: frames.at(-1).time,
+            finalized: true
+        });
+        assert.equal(result.summary.repCount, settings.reps);
+        assert.equal(result.summary.details.completedReps, settings.reps);
+        assert.ok(result.summary.details.meanElbowAngleRange > 65);
+        assert.ok(result.summary.details.meanTrackingConfidence >= 90);
+        assert.ok(result.reps.every((rep) => rep.formScore === null));
+    }
+});
+
+test("push-up does not count a top hold or a cycle interrupted by missing landmarks", () => {
+    const topHold = Array.from({ length: 90 }, (_, index) => pushUpLandmarkFrame(index / 30, 170));
+    assert.equal(pushUp.detectPushUpReps(topHold).length, 0);
+
+    const interrupted = pushUpLandmarkSequence({ step: 1 / 30, reps: 1 });
+    const lossIndex = Math.floor(interrupted.length / 2);
+    interrupted[lossIndex] = pushUpLandmarkFrame(interrupted[lossIndex].time, 120, false);
+    assert.equal(pushUp.detectPushUpReps(interrupted).length, 0);
 });
 
 test("lunge detects left and right returns and rejects ambiguous or incomplete cycles", () => {
